@@ -124,7 +124,7 @@ function parseDarkness(raw: string): { transparent: boolean; dark: boolean } {
   if (a <= 0.02) return { transparent: true, dark: true };
   const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
   const chroma = Math.max(r, g, b) - Math.min(r, g, b);
-  return { transparent: false, dark: lum <= 45 && chroma <= 38 };
+  return { transparent: false, dark: lum <= 55 && chroma <= 50 };
 }
 
 const gradientMeta = new WeakMap<CanvasGradient, GradientTrack>();
@@ -172,20 +172,71 @@ function hardenContext(ctx: CanvasRenderingContext2D) {
     if (st) st.foregroundDrawn = true;
   };
 
-  const isFullCanvasRect = (st: BgOverrideState, x: number, y: number, w: number, h: number) =>
-    x <= st.width * 0.06 &&
-    y <= st.height * 0.06 &&
-    w >= st.width * 0.94 &&
-    h >= st.height * 0.94;
+  /** Konversi persegi lokal (x, y, w, h) ke koordinat piksel kanvas memakai matrix transform aktif. */
+  const toCanvasBounds = (x: number, y: number, w: number, h: number) => {
+    const m = ctx.getTransform();
+    const pts = [
+      [x, y],
+      [x + w, y],
+      [x, y + h],
+      [x + w, y + h],
+    ];
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const [px, py] of pts) {
+      const tx = m.a * px + m.c * py + m.e;
+      const ty = m.b * px + m.d * py + m.f;
+      if (tx < minX) minX = tx;
+      if (ty < minY) minY = ty;
+      if (tx > maxX) maxX = tx;
+      if (ty > maxY) maxY = ty;
+    }
+    return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+  };
+
+  const isFullCanvasRect = (st: BgOverrideState, x: number, y: number, w: number, h: number) => {
+    const b = toCanvasBounds(x, y, w, h);
+    return (
+      b.x <= st.width * 0.06 &&
+      b.y <= st.height * 0.06 &&
+      b.x + b.w >= st.width * 0.94 &&
+      b.y + b.h >= st.height * 0.94
+    );
+  };
 
   const isEdgeVignetteOrBar = (st: BgOverrideState, x: number, y: number, w: number, h: number) => {
-    const fullW = x <= st.width * 0.06 && w >= st.width * 0.94;
-    const fullH = y <= st.height * 0.06 && h >= st.height * 0.94;
-    const topBand = y <= st.height * 0.06 && h <= st.height * 0.5;
-    const bottomBand = y + h >= st.height * 0.94 && h <= st.height * 0.5;
-    const leftBand = x <= st.width * 0.06 && w <= st.width * 0.4;
-    const rightBand = x + w >= st.width * 0.94 && w <= st.width * 0.4;
+    const b = toCanvasBounds(x, y, w, h);
+    const fullW = b.x <= st.width * 0.06 && b.x + b.w >= st.width * 0.94;
+    const fullH = b.y <= st.height * 0.06 && b.y + b.h >= st.height * 0.94;
+    const topBand = b.y <= st.height * 0.06 && b.h <= st.height * 0.55;
+    const bottomBand = b.y + b.h >= st.height * 0.94 && b.h <= st.height * 0.55;
+    const leftBand = b.x <= st.width * 0.06 && b.w <= st.width * 0.45;
+    const rightBand = b.x + b.w >= st.width * 0.94 && b.w <= st.width * 0.45;
     return (fullW && (fullH || topBand || bottomBand)) || (fullH && (leftBand || rightBand));
+  };
+
+  const origSave = ctx.save.bind(ctx);
+  const origRestore = ctx.restore.bind(ctx);
+  anyCtx.__origSave = origSave;
+  anyCtx.__origRestore = origRestore;
+  anyCtx.__userSaveDepth = 0;
+
+  ctx.save = () => {
+    if (anyCtx.__trackingSaves) {
+      anyCtx.__userSaveDepth = ((anyCtx.__userSaveDepth as number) || 0) + 1;
+    }
+    origSave();
+  };
+
+  ctx.restore = () => {
+    if (anyCtx.__trackingSaves) {
+      const d = (anyCtx.__userSaveDepth as number) || 0;
+      if (d <= 0) return; // Cegah kode AI merusak save() milik engine kita
+      anyCtx.__userSaveDepth = d - 1;
+    }
+    origRestore();
   };
 
   const origCreateLin = ctx.createLinearGradient.bind(ctx);
@@ -240,23 +291,6 @@ function hardenContext(ctx: CanvasRenderingContext2D) {
   };
 
   ctx.clearRect = (x: number, y: number, w: number, h: number) => {
-    const st = anyCtx.__bgState as BgOverrideState | undefined;
-    if (st && st.override && !st.foregroundDrawn && isFullCanvasRect(st, x, y, w, h)) {
-      origClearRect(x, y, w, h);
-      if (st.bgFill) {
-        const prevStyle = ctx.fillStyle;
-        const prevAlpha = ctx.globalAlpha;
-        const prevComp = ctx.globalCompositeOperation;
-        ctx.globalAlpha = 1;
-        ctx.globalCompositeOperation = "source-over";
-        ctx.fillStyle = st.bgFill;
-        origFillRect(x, y, w, h);
-        ctx.fillStyle = prevStyle;
-        ctx.globalAlpha = prevAlpha;
-        ctx.globalCompositeOperation = prevComp;
-      }
-      return;
-    }
     origClearRect(x, y, w, h);
   };
 
@@ -323,6 +357,7 @@ function hardenContext(ctx: CanvasRenderingContext2D) {
   // Lindungi efek Zoom (Global Transform) dari kode AI yang nakal (setTransform / resetTransform)
   const origResetTransform = ctx.resetTransform.bind(ctx);
   const origSetTransform = ctx.setTransform.bind(ctx);
+  anyCtx.__origResetTransform = origResetTransform;
 
   ctx.resetTransform = () => {
     origResetTransform();
@@ -404,16 +439,20 @@ export function paintCanvasFrame(
   const anyCtx = ctx as unknown as Record<string, unknown>;
   const origFillRect = (anyCtx.__origFillRect as CanvasRenderingContext2D["fillRect"]) ?? ctx.fillRect.bind(ctx);
   const origClearRect = (anyCtx.__origClearRect as CanvasRenderingContext2D["clearRect"]) ?? ctx.clearRect.bind(ctx);
+  const origSave = (anyCtx.__origSave as CanvasRenderingContext2D["save"]) ?? ctx.save.bind(ctx);
+  const origRestore = (anyCtx.__origRestore as CanvasRenderingContext2D["restore"]) ?? ctx.restore.bind(ctx);
+  const origResetTransform =
+    (anyCtx.__origResetTransform as CanvasRenderingContext2D["resetTransform"]) ?? ctx.resetTransform.bind(ctx);
 
   anyCtx.__bgState = null;
+  anyCtx.__trackingSaves = false;
+  anyCtx.__userSaveDepth = 0;
   anyCtx.__baseTransform = null; // Lepas kuncian sebelum reset
   resetContext(ctx);
   origClearRect(0, 0, width, height);
-  if (backgroundFill) {
-    ctx.fillStyle = backgroundFill;
-    origFillRect(0, 0, width, height);
-    ctx.fillStyle = "#000000";
-  }
+
+  // Simpan state bersih (tanpa clip / transform) agar background destination-over selalu penuh 100%
+  origSave();
   applyZoom(ctx, width, height, objectScale);
   anyCtx.__baseTransform = ctx.getTransform(); // Kunci transform zoom agar kebal reset AI
 
@@ -426,16 +465,39 @@ export function paintCanvasFrame(
     skippedCount: 0,
     lastFullRect: null,
   } satisfies BgOverrideState;
+  anyCtx.__trackingSaves = true;
 
   try {
     fn(ctx, frame / fps, width, height, assets);
   } catch (err) {
     throw new DrawError(frame, err);
   } finally {
+    anyCtx.__trackingSaves = false;
     anyCtx.__bgState = null;
+    // Tutup semua save() yang lupa di-restore oleh kode AI agar clip() tidak menghalangi background
+    let depth = (anyCtx.__userSaveDepth as number) || 0;
+    while (depth > 0) {
+      origRestore();
+      depth -= 1;
+    }
+    anyCtx.__userSaveDepth = 0;
+    origRestore(); // Kembali ke state bersih sebelum zoom/clip
   }
-  // Catatan: jangan reset setelah menggambar. ctx.reset() juga menghapus isi canvas.
-  // State dibersihkan di awal frame berikutnya.
+
+  // Gambar warna background DI BELAKANG hasil animasi (destination-over) agar efek
+  // destination-in / destination-out / alpha fade di tepi layar tetap memudar mulus ke warna pilihan.
+  if (backgroundFill) {
+    anyCtx.__baseTransform = null;
+    origResetTransform();
+    ctx.globalAlpha = 1;
+    ctx.filter = "none";
+    ctx.shadowBlur = 0;
+    ctx.shadowColor = "transparent";
+    ctx.globalCompositeOperation = "destination-over";
+    ctx.fillStyle = backgroundFill;
+    origFillRect(0, 0, width, height);
+    ctx.globalCompositeOperation = "source-over";
+  }
 }
 
 /** Hapus elemen <rect> latar belakang penuh di awal SVG saat background override aktif. */
