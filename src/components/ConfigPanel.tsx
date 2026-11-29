@@ -472,10 +472,12 @@ export function ConfigPanel({ config, onChange, disabled = false }: ConfigPanelP
         )}
         <p className="text-[8px] text-zinc-500 leading-snug">
           {config.backgroundMode === "transparent"
-            ? "Mode Transparan: pilih format WebM Alpha atau PNG Seq (ZIP) agar transparansi ikut terekspor. (Kode yang menggambar latar penuh akan menutup warna dasar)."
+            ? "Mode Transparan aktif: latar penuh bawaan kode otomatis dihapus. Pilih format WebM Alpha atau PNG Seq (ZIP) saat export."
             : config.backgroundMode === "green" || config.backgroundMode === "blue"
-            ? "Mode Chroma Key: cocok untuk overlay, teks, logo, atau animasi SVG yang tidak menutup seluruh layar."
-            : "Mengatur warna dasar kanvas sebelum kode animasi digambar."}
+            ? "Mode Chroma Key aktif: latar belakang penuh bawaan kode otomatis diganti warna kunci ini."
+            : config.backgroundMode === "code"
+            ? "Mengikuti latar belakang asli dari kode animasi."
+            : "Latar belakang penuh bawaan kode otomatis diganti dengan warna yang dipilih."}
         </p>
       </section>
 

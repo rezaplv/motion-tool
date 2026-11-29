@@ -56,14 +56,111 @@ export function resolveRenderBackground(
   }
 }
 
+interface BgOverrideState {
+  override: boolean;
+  bgFill: string | null;
+  width: number;
+  height: number;
+  foregroundDrawn: boolean;
+  skippedCount: number;
+}
+
 /**
  * Pasang pengaman di context: radius negatif pada arc/ellipse (sering muncul di kode AI
- * saat animasi menyusut) dan drawImage dengan gambar rusak tidak lagi melempar error.
+ * saat animasi menyusut), drawImage dengan gambar rusak tidak lagi melempar error,
+ * dan smart background override agar mode Green Screen / Transparan / Custom
+ * otomatis mengganti fillRect latar belakang penuh bawaan kode AI.
  */
 function hardenContext(ctx: CanvasRenderingContext2D) {
   const anyCtx = ctx as unknown as Record<string, unknown>;
   if (anyCtx.__hardened) return;
   anyCtx.__hardened = true;
+
+  const markForeground = () => {
+    const st = anyCtx.__bgState as BgOverrideState | undefined;
+    if (st) st.foregroundDrawn = true;
+  };
+
+  const isFullCanvasRect = (st: BgOverrideState, x: number, y: number, w: number, h: number) =>
+    x <= st.width * 0.06 &&
+    y <= st.height * 0.06 &&
+    w >= st.width * 0.94 &&
+    h >= st.height * 0.94;
+
+  const origFillRect = ctx.fillRect.bind(ctx);
+  const origClearRect = ctx.clearRect.bind(ctx);
+  anyCtx.__origFillRect = origFillRect;
+  anyCtx.__origClearRect = origClearRect;
+
+  ctx.fillRect = (x: number, y: number, w: number, h: number) => {
+    const st = anyCtx.__bgState as BgOverrideState | undefined;
+    if (
+      st &&
+      st.override &&
+      !st.foregroundDrawn &&
+      st.skippedCount < 2 &&
+      ctx.globalCompositeOperation === "source-over" &&
+      isFullCanvasRect(st, x, y, w, h)
+    ) {
+      st.skippedCount += 1;
+      return;
+    }
+    markForeground();
+    origFillRect(x, y, w, h);
+  };
+
+  ctx.clearRect = (x: number, y: number, w: number, h: number) => {
+    const st = anyCtx.__bgState as BgOverrideState | undefined;
+    if (st && st.override && !st.foregroundDrawn && isFullCanvasRect(st, x, y, w, h)) {
+      origClearRect(x, y, w, h);
+      if (st.bgFill) {
+        const prevStyle = ctx.fillStyle;
+        const prevAlpha = ctx.globalAlpha;
+        const prevComp = ctx.globalCompositeOperation;
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = "source-over";
+        ctx.fillStyle = st.bgFill;
+        origFillRect(x, y, w, h);
+        ctx.fillStyle = prevStyle;
+        ctx.globalAlpha = prevAlpha;
+        ctx.globalCompositeOperation = prevComp;
+      }
+      return;
+    }
+    origClearRect(x, y, w, h);
+  };
+
+  const origFill = ctx.fill.bind(ctx) as (...args: unknown[]) => void;
+  (ctx as unknown as { fill: (...args: unknown[]) => void }).fill = (...args: unknown[]) => {
+    markForeground();
+    origFill(...args);
+  };
+
+  const origStroke = ctx.stroke.bind(ctx) as (...args: unknown[]) => void;
+  (ctx as unknown as { stroke: (...args: unknown[]) => void }).stroke = (...args: unknown[]) => {
+    markForeground();
+    origStroke(...args);
+  };
+
+  const origStrokeRect = ctx.strokeRect.bind(ctx);
+  ctx.strokeRect = (x: number, y: number, w: number, h: number) => {
+    markForeground();
+    origStrokeRect(x, y, w, h);
+  };
+
+  const origFillText = ctx.fillText.bind(ctx);
+  ctx.fillText = (text: string, x: number, y: number, maxWidth?: number) => {
+    markForeground();
+    if (maxWidth !== undefined) origFillText(text, x, y, maxWidth);
+    else origFillText(text, x, y);
+  };
+
+  const origStrokeText = ctx.strokeText.bind(ctx);
+  ctx.strokeText = (text: string, x: number, y: number, maxWidth?: number) => {
+    markForeground();
+    if (maxWidth !== undefined) origStrokeText(text, x, y, maxWidth);
+    else origStrokeText(text, x, y);
+  };
 
   const arc = ctx.arc.bind(ctx);
   ctx.arc = (x, y, r, s, e, ccw) => arc(x, y, Math.max(0, r || 0), s, e, ccw);
@@ -77,6 +174,7 @@ function hardenContext(ctx: CanvasRenderingContext2D) {
     const img = args[0] as HTMLImageElement | undefined;
     if (!img) return;
     if (img instanceof HTMLImageElement && (!img.complete || img.naturalWidth === 0)) return;
+    markForeground();
     try {
       drawImage(...args);
     } catch {
@@ -161,27 +259,71 @@ export function paintCanvasFrame(
   height: number,
   objectScale: number,
   assets: AssetMap,
-  backgroundFill: string | null = null
+  backgroundFill: string | null = null,
+  overrideBackground = false
 ) {
   hardenContext(ctx);
-  (ctx as any).__baseTransform = null; // Lepas kuncian sebelum reset
+  const anyCtx = ctx as unknown as Record<string, unknown>;
+  const origFillRect = (anyCtx.__origFillRect as CanvasRenderingContext2D["fillRect"]) ?? ctx.fillRect.bind(ctx);
+  const origClearRect = (anyCtx.__origClearRect as CanvasRenderingContext2D["clearRect"]) ?? ctx.clearRect.bind(ctx);
+
+  anyCtx.__bgState = null;
+  anyCtx.__baseTransform = null; // Lepas kuncian sebelum reset
   resetContext(ctx);
-  ctx.clearRect(0, 0, width, height);
+  origClearRect(0, 0, width, height);
   if (backgroundFill) {
     ctx.fillStyle = backgroundFill;
-    ctx.fillRect(0, 0, width, height);
+    origFillRect(0, 0, width, height);
     ctx.fillStyle = "#000000";
   }
   applyZoom(ctx, width, height, objectScale);
-  (ctx as any).__baseTransform = ctx.getTransform(); // Kunci transform zoom agar kebal reset AI
-  
+  anyCtx.__baseTransform = ctx.getTransform(); // Kunci transform zoom agar kebal reset AI
+
+  anyCtx.__bgState = {
+    override: overrideBackground,
+    bgFill: backgroundFill,
+    width,
+    height,
+    foregroundDrawn: false,
+    skippedCount: 0,
+  } satisfies BgOverrideState;
+
   try {
     fn(ctx, frame / fps, width, height, assets);
   } catch (err) {
     throw new DrawError(frame, err);
+  } finally {
+    anyCtx.__bgState = null;
   }
   // Catatan: jangan reset setelah menggambar. ctx.reset() juga menghapus isi canvas.
   // State dibersihkan di awal frame berikutnya.
+}
+
+/** Hapus elemen <rect> latar belakang penuh di awal SVG saat background override aktif. */
+function stripSvgFullBackground(svg: SVGSVGElement, width: number, height: number) {
+  svg.style.background = "";
+  svg.style.backgroundColor = "";
+
+  const metaTags = new Set(["defs", "style", "title", "desc", "metadata"]);
+  let checked = 0;
+  for (const child of Array.from(svg.children)) {
+    const tag = child.tagName.toLowerCase();
+    if (metaTags.has(tag)) continue;
+    checked += 1;
+    if (tag === "rect") {
+      const wAttr = (child.getAttribute("width") || "").trim();
+      const hAttr = (child.getAttribute("height") || "").trim();
+      const xNum = Number.parseFloat(child.getAttribute("x") || "0") || 0;
+      const yNum = Number.parseFloat(child.getAttribute("y") || "0") || 0;
+      const fullW = wAttr === "100%" || (Number.parseFloat(wAttr) || 0) >= width * 0.94;
+      const fullH = hAttr === "100%" || (Number.parseFloat(hAttr) || 0) >= height * 0.94;
+      if (fullW && fullH && xNum <= width * 0.06 && yNum <= height * 0.06) {
+        child.remove();
+        if (checked < 2) continue;
+      }
+    }
+    break;
+  }
 }
 
 function createHiddenSvg(width: number, height: number) {
@@ -222,8 +364,9 @@ function svgToImage(svg: SVGSVGElement): Promise<HTMLImageElement> {
 }
 
 export function createFrameSource(opts: FrameSourceOptions): FrameSource {
-  const { compiled, width, height, fps, duration, objectScale, assets, backgroundMode, customBackgroundColor } = opts;
+  const { compiled, width, height, fps, duration, objectScale, assets, backgroundMode = "code", customBackgroundColor } = opts;
   const bgFill = resolveRenderBackground(backgroundMode, customBackgroundColor);
+  const overrideBackground = backgroundMode !== "code";
   const canvas = opts.canvas ?? document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
@@ -236,7 +379,7 @@ export function createFrameSource(opts: FrameSourceOptions): FrameSource {
     return {
       canvas,
       async paint(frame) {
-        paintCanvasFrame(ctx, fn, frame, fps, width, height, objectScale, assets, bgFill);
+        paintCanvasFrame(ctx, fn, frame, fps, width, height, objectScale, assets, bgFill, overrideBackground);
       },
       dispose() {},
     };
@@ -251,6 +394,9 @@ export function createFrameSource(opts: FrameSourceOptions): FrameSource {
         fn(svg, width, height, frame, frame / totalFrames);
       } catch (err) {
         throw new DrawError(frame, err);
+      }
+      if (overrideBackground) {
+        stripSvgFullBackground(svg, width, height);
       }
       const img = await svgToImage(svg);
       (ctx as any).__baseTransform = null;
