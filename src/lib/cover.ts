@@ -1,4 +1,4 @@
-import type { AssetMap, EngineMode } from "../types";
+import type { AssetMap, EngineMode, RenderBackgroundMode } from "../types";
 import { compileForMode } from "./compile";
 import { createFrameSource } from "./frameSource";
 import { downloadBlob } from "./renderEngine";
@@ -12,6 +12,8 @@ export interface CoverOptions {
   duration: number;
   objectScale: number;
   assets: AssetMap;
+  backgroundMode?: RenderBackgroundMode;
+  customBackgroundColor?: string;
   time: number;
   format: "jpg" | "png";
 }
@@ -32,6 +34,8 @@ export async function downloadCover(opts: CoverOptions): Promise<string> {
     duration: opts.duration,
     objectScale: opts.objectScale,
     assets: opts.assets,
+    backgroundMode: opts.backgroundMode,
+    customBackgroundColor: opts.customBackgroundColor,
   });
 
   try {

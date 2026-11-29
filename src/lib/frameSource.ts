@@ -1,4 +1,4 @@
-import type { AssetMap, CompiledDraw } from "../types";
+import type { AssetMap, CompiledDraw, RenderBackgroundMode } from "../types";
 
 /** Error yang berasal dari kode draw() user (bukan dari encoder). Tidak perlu fallback. */
 export class DrawError extends Error {
@@ -24,11 +24,37 @@ export interface FrameSourceOptions {
   duration: number;
   objectScale: number;
   assets: AssetMap;
+  /** Mode latar belakang override (default mengikuti kode sumber). */
+  backgroundMode?: RenderBackgroundMode;
+  customBackgroundColor?: string;
   /** Canvas tujuan; default membuat canvas baru (offscreen). */
   canvas?: HTMLCanvasElement;
 }
 
 export const BACKGROUND_FILL = "#0a0d14";
+
+/** Ubah mode background menjadi warna fill CSS, atau null bila transparan/ikuti kode. */
+export function resolveRenderBackground(
+  mode: RenderBackgroundMode = "code",
+  customColor = BACKGROUND_FILL
+): string | null {
+  switch (mode) {
+    case "black":
+      return "#000000";
+    case "white":
+      return "#ffffff";
+    case "green":
+      return "#00ff00";
+    case "blue":
+      return "#0000ff";
+    case "custom":
+      return customColor || BACKGROUND_FILL;
+    case "transparent":
+    case "code":
+    default:
+      return null;
+  }
+}
 
 /**
  * Pasang pengaman di context: radius negatif pada arc/ellipse (sering muncul di kode AI
@@ -134,12 +160,18 @@ export function paintCanvasFrame(
   width: number,
   height: number,
   objectScale: number,
-  assets: AssetMap
+  assets: AssetMap,
+  backgroundFill: string | null = null
 ) {
   hardenContext(ctx);
   (ctx as any).__baseTransform = null; // Lepas kuncian sebelum reset
   resetContext(ctx);
   ctx.clearRect(0, 0, width, height);
+  if (backgroundFill) {
+    ctx.fillStyle = backgroundFill;
+    ctx.fillRect(0, 0, width, height);
+    ctx.fillStyle = "#000000";
+  }
   applyZoom(ctx, width, height, objectScale);
   (ctx as any).__baseTransform = ctx.getTransform(); // Kunci transform zoom agar kebal reset AI
   
@@ -190,7 +222,8 @@ function svgToImage(svg: SVGSVGElement): Promise<HTMLImageElement> {
 }
 
 export function createFrameSource(opts: FrameSourceOptions): FrameSource {
-  const { compiled, width, height, fps, duration, objectScale, assets } = opts;
+  const { compiled, width, height, fps, duration, objectScale, assets, backgroundMode, customBackgroundColor } = opts;
+  const bgFill = resolveRenderBackground(backgroundMode, customBackgroundColor);
   const canvas = opts.canvas ?? document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
@@ -203,7 +236,7 @@ export function createFrameSource(opts: FrameSourceOptions): FrameSource {
     return {
       canvas,
       async paint(frame) {
-        paintCanvasFrame(ctx, fn, frame, fps, width, height, objectScale, assets);
+        paintCanvasFrame(ctx, fn, frame, fps, width, height, objectScale, assets, bgFill);
       },
       dispose() {},
     };
@@ -223,6 +256,11 @@ export function createFrameSource(opts: FrameSourceOptions): FrameSource {
       (ctx as any).__baseTransform = null;
       resetContext(ctx);
       ctx.clearRect(0, 0, width, height);
+      if (bgFill) {
+        ctx.fillStyle = bgFill;
+        ctx.fillRect(0, 0, width, height);
+        ctx.fillStyle = "#000000";
+      }
       applyZoom(ctx, width, height, objectScale);
       (ctx as any).__baseTransform = ctx.getTransform();
       ctx.drawImage(img, 0, 0, width, height);

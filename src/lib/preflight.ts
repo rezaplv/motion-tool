@@ -223,6 +223,8 @@ export async function runPreflight(opts: PreflightOptions): Promise<PreflightRes
       fps: config.fps,
       duration: config.duration,
       objectScale: config.objectScale,
+      backgroundMode: config.backgroundMode,
+      customBackgroundColor: config.customBackgroundColor,
       assets,
     });
 

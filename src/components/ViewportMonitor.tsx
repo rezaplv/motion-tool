@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Camera, Expand, Gauge, Grid2X2, Pause, Play, RotateCcw, SquareTerminal, Tv } from "lucide-react";
-import type { AssetMap, EngineMode } from "../types";
+import type { AssetMap, EngineMode, RenderBackgroundMode } from "../types";
 import { compileForMode } from "../lib/compile";
 import { createFrameSource, type FrameSource } from "../lib/frameSource";
 import { fitDimensions } from "../lib/dimensions";
@@ -14,6 +14,8 @@ interface ViewportMonitorProps {
   fps: number;
   duration: number;
   objectScale: number;
+  backgroundMode?: RenderBackgroundMode;
+  customBackgroundColor?: string;
   assets: AssetMap | null;
   adaptivePreview: boolean;
   onToggleAdaptive: () => void;
@@ -44,6 +46,8 @@ export function ViewportMonitor(props: ViewportMonitorProps) {
     fps,
     duration,
     objectScale,
+    backgroundMode = "code",
+    customBackgroundColor,
     assets,
     adaptivePreview,
     suspended,
@@ -137,6 +141,8 @@ export function ViewportMonitor(props: ViewportMonitorProps) {
         fps,
         duration,
         objectScale,
+        backgroundMode,
+        customBackgroundColor,
         assets,
         canvas,
       });
@@ -155,7 +161,7 @@ export function ViewportMonitor(props: ViewportMonitorProps) {
       source.dispose();
       if (sourceRef.current === source) sourceRef.current = null;
     };
-  }, [compiled, preview.width, preview.height, fps, duration, objectScale, assets]);
+  }, [compiled, preview.width, preview.height, fps, duration, objectScale, backgroundMode, customBackgroundColor, assets]);
 
   const paintAt = useCallback(
     async (t: number) => {
@@ -305,7 +311,11 @@ export function ViewportMonitor(props: ViewportMonitorProps) {
         <div
           ref={containerRef}
           className={`relative w-full flex items-center justify-center overflow-hidden ${
-            isFullscreen ? "h-full !bg-black" : (showCheckerboard ? "bg-checkerboard" : "bg-black aspect-video rounded-xl border border-white/5")
+            isFullscreen
+              ? "h-full !bg-black"
+              : showCheckerboard || backgroundMode === "transparent"
+              ? "bg-checkerboard aspect-video rounded-xl border border-white/5"
+              : "bg-black aspect-video rounded-xl border border-white/5"
           }`}
         >
           <canvas

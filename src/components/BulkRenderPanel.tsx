@@ -5,7 +5,7 @@ import type { AssetMap, EngineMode, LogFn, VideoConfig } from "../types";
 import { getOutputDimensions } from "../lib/dimensions";
 import { compileForMode } from "../lib/compile";
 import { sanitizeCode } from "../lib/sanitizeCode";
-import { renderVideo, downloadBlob, RenderCancelled } from "../lib/renderEngine";
+import { renderVideo, downloadBlob, RenderCancelled, createSourceBackupBlob, formatDownloadLabel } from "../lib/renderEngine";
 
 type ItemStatus = "pending" | "rendering" | "done" | "error";
 
@@ -192,16 +192,37 @@ export function BulkRenderPanel(props: BulkRenderPanelProps) {
           assets,
           downloadFormat: config.downloadFormat,
           renderEngine: config.renderEngine,
+          hardwarePreference: config.hardwarePreference,
+          backgroundMode: config.backgroundMode,
+          customBackgroundColor: config.customBackgroundColor,
           onProgress: (p) => updateItem(item.id, { progress: p }),
           onLog,
           isCancelled: () => cancelRef.current,
         });
         const ext = result.filename.split(".").pop();
-        let fileName = `${item.name}.${ext}`;
+        let baseKey = item.name;
+        let fileName = `${baseKey}.${ext}`;
         let n = 2;
-        while (usedNames.has(fileName)) fileName = `${item.name}_${n++}.${ext}`;
+        while (usedNames.has(fileName)) {
+          baseKey = `${item.name}_${n++}`;
+          fileName = `${baseKey}.${ext}`;
+        }
         usedNames.add(fileName);
         zip.file(fileName, result.blob);
+        if (config.autoBackupCode) {
+          const srcBlob = createSourceBackupBlob({
+            code: item.code,
+            mode: item.mode,
+            width: dims.width,
+            height: dims.height,
+            fps: config.fps,
+            duration: config.duration,
+            format: config.downloadFormat,
+            backgroundMode: config.backgroundMode,
+            customBackgroundColor: config.customBackgroundColor,
+          });
+          zip.file(`sources/${baseKey}.js`, srcBlob);
+        }
         success += 1;
         const sizeMb = (result.blob.size / 1048576).toFixed(2);
         updateItem(item.id, { status: "done", progress: 100, sizeMb });
@@ -370,8 +391,9 @@ export function BulkRenderPanel(props: BulkRenderPanelProps) {
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-[10px] text-zinc-400">
-          Antrian: <strong className="text-white">{items.length}</strong> • Siap: {pendingCount} • Selesai: {doneCount} • Output: {dims.width}x{dims.height},{" "}
-          {config.duration}s, {config.downloadFormat.toUpperCase()}
+          Antrian: <strong className="text-white">{items.length}</strong> • Siap: {pendingCount} • Selesai: {doneCount} • Output: {dims.width}×{dims.height},{" "}
+          {config.duration}s, {formatDownloadLabel(config.downloadFormat)}
+          {config.autoBackupCode ? " (+sources .js)" : ""}
         </span>
         <div className="flex gap-1.5">
           {isBusy ? (

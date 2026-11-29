@@ -1,5 +1,15 @@
+import JSZip from "jszip";
 import { Muxer, ArrayBufferTarget } from "mp4-muxer";
-import type { AssetMap, CompiledDraw, DownloadFormat, LogFn, RenderEngine } from "../types";
+import type {
+  AssetMap,
+  CompiledDraw,
+  DownloadFormat,
+  EngineMode,
+  HardwarePreference,
+  LogFn,
+  RenderBackgroundMode,
+  RenderEngine,
+} from "../types";
 import { createFrameSource, DrawError, type FrameSource } from "./frameSource";
 
 export { DrawError };
@@ -16,6 +26,9 @@ export interface RenderOptions {
   assets: AssetMap;
   downloadFormat: DownloadFormat;
   renderEngine: RenderEngine;
+  hardwarePreference?: HardwarePreference;
+  backgroundMode?: RenderBackgroundMode;
+  customBackgroundColor?: string;
   onProgress: (percent: number) => void;
   onLog?: LogFn;
   /** Dipanggil tiap frame; return true untuk membatalkan render. */
@@ -26,7 +39,49 @@ export interface RenderResult {
   blob: Blob;
   filename: string;
   usedEngine: RenderEngine;
-  container: "mp4" | "webm";
+  container: "mp4" | "webm" | "zip";
+}
+
+export function formatDownloadLabel(format: DownloadFormat): string {
+  switch (format) {
+    case "mp4":
+      return "MP4";
+    case "mov":
+      return "MOV";
+    case "webm-alpha":
+      return "WEBM ALPHA";
+    case "png-sequence":
+      return "PNG SEQ (ZIP)";
+  }
+}
+
+export function createSourceBackupBlob(params: {
+  code: string;
+  mode: EngineMode;
+  width: number;
+  height: number;
+  fps: number;
+  duration: number;
+  format: DownloadFormat;
+  backgroundMode: RenderBackgroundMode;
+  customBackgroundColor?: string;
+}): Blob {
+  const bgInfo =
+    params.backgroundMode === "custom"
+      ? `custom (${params.customBackgroundColor ?? "#0a0d14"})`
+      : params.backgroundMode;
+  const header = [
+    "// =========================================================================",
+    "// ZAE MOTION - Auto-Backup Kode Sumber",
+    `// Engine Mode : ${params.mode.toUpperCase()}`,
+    `// Output      : ${params.width}x${params.height} @ ${params.fps} FPS (${params.duration}s)`,
+    `// Format      : ${formatDownloadLabel(params.format)}`,
+    `// Background  : ${bgInfo}`,
+    `// Exported At : ${new Date().toISOString()}`,
+    "// =========================================================================",
+    "",
+  ].join("\n");
+  return new Blob([header + params.code], { type: "text/javascript;charset=utf-8" });
 }
 
 export class RenderCancelled extends Error {
@@ -51,9 +106,9 @@ function padMp4ToMinSize(blob: Blob, targetMinMb: number): Blob {
   return new Blob([blob, box], { type: blob.type });
 }
 
-function buildFilename(ext: string): string {
+function buildFilename(ext: string, prefix = "motion_video"): string {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  return `motion_video_${stamp}.${ext}`;
+  return `${prefix}_${stamp}.${ext}`;
 }
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -99,29 +154,42 @@ const waitForDequeue = (encoder: VideoEncoder): Promise<void> =>
  * sedikit lebih tinggi. Bitrate nyata yang tinggi membuat ukuran file microstock tercapai
  * dari data video asli, bukan dari padding.
  */
-async function pickAvcConfig(width: number, height: number, bitrate: number, fps: number) {
+async function pickAvcConfig(
+  width: number,
+  height: number,
+  bitrate: number,
+  fps: number,
+  hardwarePreference: HardwarePreference = "auto"
+) {
   const codecs = ["avc1.640034", "avc1.640033", "avc1.640028", "avc1.4d0028", "avc1.42001f"];
-  for (const accel of ["prefer-software", "no-preference", "prefer-hardware"] as const) {
+  const accelOrder: readonly ("prefer-software" | "no-preference" | "prefer-hardware")[] =
+    hardwarePreference === "gpu"
+      ? ["prefer-hardware", "no-preference", "prefer-software"]
+      : hardwarePreference === "cpu"
+      ? ["prefer-software", "no-preference", "prefer-hardware"]
+      : ["prefer-software", "no-preference", "prefer-hardware"];
+
+  for (const accel of accelOrder) {
     for (const bitrateMode of ["variable", "constant"] as const) {
-    for (const codec of codecs) {
-      const cfg: VideoEncoderConfig = {
-        codec,
-        width,
-        height,
-        bitrate,
-        framerate: fps,
-        hardwareAcceleration: accel,
-        bitrateMode,
-        latencyMode: "quality", // Paksa prioritas kualitas daripada kecepatan
-      };
-      try {
-        // eslint-disable-next-line no-await-in-loop
-        const support = await VideoEncoder.isConfigSupported(cfg);
-        if (support.supported) return cfg;
-      } catch {
-        // coba berikutnya
+      for (const codec of codecs) {
+        const cfg: VideoEncoderConfig = {
+          codec,
+          width,
+          height,
+          bitrate,
+          framerate: fps,
+          hardwareAcceleration: accel,
+          bitrateMode,
+          latencyMode: "quality", // Paksa prioritas kualitas daripada kecepatan
+        };
+        try {
+          // eslint-disable-next-line no-await-in-loop
+          const support = await VideoEncoder.isConfigSupported(cfg);
+          if (support.supported) return cfg;
+        } catch {
+          // coba berikutnya
+        }
       }
-    }
     }
   }
   return null;
@@ -135,9 +203,9 @@ async function pickAvcConfig(width: number, height: number, bitrate: number, fps
  * Keduanya di-encode H.264 lewat WebCodecs ke MP4.
  */
 async function renderWithWebCodecs(options: RenderOptions, source: FrameSource, realtime: boolean): Promise<Blob> {
-  const { width, height, fps, duration, bitrate, onProgress, isCancelled } = options;
+  const { width, height, fps, duration, bitrate, onProgress, isCancelled, hardwarePreference = "auto" } = options;
 
-  const encoderConfig = await pickAvcConfig(width, height, bitrate, fps);
+  const encoderConfig = await pickAvcConfig(width, height, bitrate, fps, hardwarePreference);
   if (!encoderConfig) throw new Error(`Encoder H.264 untuk ${width}x${height} tidak didukung di browser/GPU ini.`);
 
   const totalFrames = Math.max(1, Math.round(fps * duration));
@@ -207,24 +275,74 @@ async function renderWithWebCodecs(options: RenderOptions, source: FrameSource, 
   muxer.finalize();
   const buffer = (muxer.target as ArrayBufferTarget).buffer;
   const realMbps = (buffer.byteLength * 8) / duration / 1e6;
+  const encoderLabel =
+    encoderConfig.hardwareAcceleration === "prefer-hardware"
+      ? "GPU (Hardware)"
+      : encoderConfig.hardwareAcceleration === "prefer-software"
+      ? "CPU (Software)"
+      : "Otomatis";
   options.onLog?.(
     "info",
     `Laporan kualitas: ${width}x${height} digambar langsung di resolusi ini (native, tanpa upscale) • ${totalFrames} frame @ ${fps} FPS • ` +
       `H.264 High (${encoderConfig.codec}) • ${encoderConfig.bitrateMode === "constant" ? "CBR" : "VBR"} target ${(bitrate / 1e6).toFixed(0)} Mbps, ` +
-      `bitrate video nyata ${realMbps.toFixed(1)} Mbps • encoder ${encoderConfig.hardwareAcceleration === "prefer-hardware" ? "GPU" : "otomatis"}`
+      `bitrate video nyata ${realMbps.toFixed(1)} Mbps • encoder ${encoderLabel}`
   );
   return new Blob([buffer], { type: "video/mp4" });
 }
 
-// ---------- MediaRecorder (Compat) ----------
+// ---------- PNG Sequence (ZIP Lossless + Alpha) ----------
+
+async function renderPngSequence(options: RenderOptions, source: FrameSource): Promise<Blob> {
+  const { width, height, fps, duration, onProgress, isCancelled } = options;
+  const totalFrames = Math.max(1, Math.round(fps * duration));
+  const padLen = Math.max(4, String(totalFrames).length);
+  const zip = new JSZip();
+
+  for (let frame = 0; frame < totalFrames; frame++) {
+    if (isCancelled?.()) throw new RenderCancelled();
+
+    // eslint-disable-next-line no-await-in-loop
+    await source.paint(frame);
+
+    // eslint-disable-next-line no-await-in-loop
+    const pngBlob = await new Promise<Blob | null>((resolve) => source.canvas.toBlob(resolve, "image/png"));
+    if (!pngBlob) throw new Error(`Browser gagal mengekspor PNG pada frame ${frame + 1}.`);
+
+    const frameName = `frame_${String(frame + 1).padStart(padLen, "0")}.png`;
+    zip.file(frameName, pngBlob);
+
+    onProgress(Math.min(95, Math.round(((frame + 1) / totalFrames) * 95)));
+
+    if (frame % 4 === 3) {
+      // eslint-disable-next-line no-await-in-loop
+      await fastYield();
+    }
+  }
+
+  if (isCancelled?.()) throw new RenderCancelled();
+  options.onLog?.("info", `Menyusun arsip ZIP untuk ${totalFrames} frame PNG lossless (${width}x${height})...`);
+  const zipBlob = await zip.generateAsync({ type: "blob", compression: "STORE" });
+  onProgress(100);
+  options.onLog?.(
+    "info",
+    `Laporan kualitas: ${width}x${height} PNG Sequence Lossless (Alpha Ready) • ${totalFrames} frame @ ${fps} FPS • ${(zipBlob.size / 1048576).toFixed(2)} MB`
+  );
+  return zipBlob;
+}
+
+// ---------- MediaRecorder (Compat & WebM Alpha) ----------
 
 /**
  * MediaRecorder mengikuti referensi: prioritaskan MP4 jika browser mengiklankannya.
- * WebM hanya fallback bila MP4 benar-benar tidak tersedia.
+ * Bila forceWebmAlpha=true, paksa WebM VP9/VP8 agar alpha transparency tetap terjaga.
  */
-function pickRecorderMime(): string {
-  const mp4 = ["video/mp4;codecs=avc1.640028", "video/mp4;codecs=avc1", "video/mp4"];
+function pickRecorderMime(forceWebmAlpha = false): string {
   const webm = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
+  if (forceWebmAlpha) {
+    for (const c of webm) if (MediaRecorder.isTypeSupported(c)) return c;
+    return "video/webm";
+  }
+  const mp4 = ["video/mp4;codecs=avc1.640028", "video/mp4;codecs=avc1", "video/mp4"];
   const candidates = [...mp4, ...webm];
   for (const c of candidates) if (MediaRecorder.isTypeSupported(c)) return c;
   return "video/webm";
@@ -232,7 +350,8 @@ function pickRecorderMime(): string {
 
 async function renderWithMediaRecorder(
   options: RenderOptions,
-  source: FrameSource
+  source: FrameSource,
+  forceWebmAlpha = false
 ): Promise<{ blob: Blob; container: "mp4" | "webm" }> {
   const { fps, duration, bitrate, onProgress, isCancelled } = options;
   if (typeof MediaRecorder === "undefined") throw new Error("MediaRecorder tidak didukung di browser ini.");
@@ -241,7 +360,7 @@ async function renderWithMediaRecorder(
   let stream: MediaStream | null = null;
   let warnedHidden = false;
   const chunks: Blob[] = [];
-  const mimeType = pickRecorderMime();
+  const mimeType = pickRecorderMime(forceWebmAlpha);
 
   try {
     await source.paint(0);
@@ -313,7 +432,7 @@ export async function renderVideo(options: RenderOptions): Promise<RenderResult>
   const { downloadFormat, renderEngine, onLog } = options;
 
   let blob: Blob;
-  let container: "mp4" | "webm";
+  let container: "mp4" | "webm" | "zip";
   let usedEngine: RenderEngine;
 
   const makeSource = () =>
@@ -325,12 +444,46 @@ export async function renderVideo(options: RenderOptions): Promise<RenderResult>
       duration: options.duration,
       objectScale: options.objectScale,
       assets: options.assets,
+      backgroundMode: options.backgroundMode,
+      customBackgroundColor: options.customBackgroundColor,
     });
 
+  // 1) Mode PNG Sequence (Lossless + Alpha -> ZIP)
+  if (downloadFormat === "png-sequence") {
+    const src = makeSource();
+    try {
+      blob = await renderPngSequence(options, src);
+      container = "zip";
+      usedEngine = "turbo";
+    } finally {
+      src.dispose();
+    }
+    return { blob, filename: buildFilename("zip", "motion_png_seq"), usedEngine, container };
+  }
+
+  // 2) Mode WebM Alpha (Transparan VP9/VP8 via MediaRecorder)
+  if (downloadFormat === "webm-alpha") {
+    const src = makeSource();
+    try {
+      onLog?.("info", "Merender WebM Alpha (VP9/VP8 Transparan). Biarkan tab tetap terbuka selama perekaman.");
+      const r = await renderWithMediaRecorder(options, src, true);
+      blob = r.blob;
+      container = "webm";
+      usedEngine = "compatibility";
+    } finally {
+      src.dispose();
+    }
+    if (options.targetMinMb > 0) {
+      onLog?.("warning", "Target Minimal Size hanya berlaku untuk MP4/MOV, dilewati untuk WebM Alpha.");
+    }
+    return { blob, filename: buildFilename("webm", "motion_alpha"), usedEngine, container };
+  }
+
+  // 3) Mode MP4 / MOV standar
   const runCompat = async () => {
     const src = makeSource();
     try {
-      const r = await renderWithMediaRecorder(options, src);
+      const r = await renderWithMediaRecorder(options, src, false);
       blob = r.blob;
       container = r.container;
       usedEngine = "compatibility";

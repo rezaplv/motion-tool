@@ -1,6 +1,12 @@
 import { useEffect, useState } from "react";
-import { Crown } from "lucide-react";
-import type { AspectRatio, DownloadFormat, ResolutionPreset, VideoConfig } from "../types";
+import { Crown, FileCode2, Palette, SlidersHorizontal } from "lucide-react";
+import type {
+  AspectRatio,
+  DownloadFormat,
+  RenderBackgroundMode,
+  ResolutionPreset,
+  VideoConfig,
+} from "../types";
 import { RESOLUTION_PRESETS } from "../types";
 import { getOutputDimensions } from "../lib/dimensions";
 
@@ -12,14 +18,36 @@ interface ConfigPanelProps {
 
 const RESOLUTIONS: ResolutionPreset[] = ["720p", "1080p", "2K", "4K"];
 const RATIOS: AspectRatio[] = ["16:9", "16:10", "9:16", "1:1"];
-const FPS_OPTIONS = [24, 30, 60];
+const CUSTOM_RES_QUICK = [
+  { label: "DCI 2K", w: 2048, h: 1080 },
+  { label: "IG Feed", w: 1080, h: 1350 },
+  { label: "Banner", w: 1200, h: 628 },
+  { label: "UltraWide", w: 2560, h: 1080 },
+];
+const FPS_OPTIONS = [24, 25, 30, 50, 60];
 // Durasi umum microstock. "Custom" di UI membuka angka bebas 1–300 detik.
 const DURATION_PRESETS = [1, 3, 5, 6, 8, 10, 12, 15, 20, 25, 30, 45, 60, 90, 120];
 const BITRATES = [
-  { label: "8M (HD)", value: 8_000_000 },
-  { label: "25M (FHD)", value: 25_000_000 },
-  { label: "45M (2K)", value: 45_000_000 },
-  { label: "80M (4K)", value: 80_000_000 },
+  { label: "8M", value: 8_000_000 },
+  { label: "25M", value: 25_000_000 },
+  { label: "45M", value: 45_000_000 },
+  { label: "80M", value: 80_000_000 },
+  { label: "100M", value: 100_000_000 },
+];
+const BACKGROUND_MODES: { id: RenderBackgroundMode; label: string; swatch?: string; title: string }[] = [
+  { id: "code", label: "Kode", title: "Ikuti warna latar dari kode animasi asli" },
+  { id: "transparent", label: "Transparan", title: "Latar transparan (Alpha) — cocok untuk WebM Alpha & PNG Sequence" },
+  { id: "green", label: "Green", swatch: "#00ff00", title: "Green Screen (#00FF00) untuk Chroma Key" },
+  { id: "blue", label: "Blue", swatch: "#0000ff", title: "Blue Screen (#0000FF) untuk Chroma Key" },
+  { id: "black", label: "Hitam", swatch: "#000000", title: "Hitam pekat (#000000)" },
+  { id: "white", label: "Putih", swatch: "#ffffff", title: "Putih bersih (#FFFFFF)" },
+  { id: "custom", label: "Custom", title: "Pilih warna kustom sendiri" },
+];
+const FORMAT_OPTIONS: { id: DownloadFormat; label: string; sub: string; title: string }[] = [
+  { id: "mp4", label: "MP4", sub: "H.264 Universal", title: "MP4 H.264 — kompatibel di semua platform & microstock" },
+  { id: "mov", label: "MOV", sub: "H.264 .mov", title: "MOV H.264 — kontainer .mov untuk editor video" },
+  { id: "webm-alpha", label: "WebM Alpha", sub: "Transparan VP9", title: "WebM VP9/VP8 dengan transparansi Alpha channel langsung" },
+  { id: "png-sequence", label: "PNG Seq", sub: "ZIP Lossless", title: "Kumpulan frame PNG lossless (dukungan alpha penuh) dalam file ZIP" },
 ];
 const SIZE_TEMPLATES = [
   { v: 0, label: "Nonaktif (Ukuran Asli Native)" },
@@ -100,19 +128,46 @@ function NumberField({
 export function ConfigPanel({ config, onChange, disabled = false }: ConfigPanelProps) {
   const dims = getOutputDimensions(config);
   const [durationCustom, setDurationCustom] = useState(() => !DURATION_PRESETS.includes(config.duration));
+  const [bitrateCustom, setBitrateCustom] = useState(() => !BITRATES.some((b) => b.value === config.bitrate));
   // Jika Config diubah dari Prompt AI atau localStorage dengan durasi non-preset, buka mode Custom otomatis.
   useEffect(() => {
     setDurationCustom(!DURATION_PRESETS.includes(config.duration));
   }, [config.duration]);
+  useEffect(() => {
+    if (!BITRATES.some((b) => b.value === config.bitrate)) setBitrateCustom(true);
+  }, [config.bitrate]);
 
   const update = <K extends keyof VideoConfig>(key: K, value: VideoConfig[K]) => onChange({ ...config, [key]: value });
 
   const applyPreset = (res: ResolutionPreset) => {
     const p = RESOLUTION_PRESETS[res];
-    onChange({ ...config, resolution: res, bitrate: p.recommendedBitrate, targetMinMb: p.targetMinMb, targetSizeMode: "template" });
+    setBitrateCustom(false);
+    onChange({
+      ...config,
+      resolution: res,
+      useCustomResolution: false,
+      bitrate: p.recommendedBitrate,
+      targetMinMb: p.targetMinMb,
+      targetSizeMode: "template",
+    });
+  };
+
+  const toggleCustomResolution = () => {
+    if (!config.useCustomResolution) {
+      onChange({
+        ...config,
+        useCustomResolution: true,
+        customWidth: dims.width,
+        customHeight: dims.height,
+      });
+    } else {
+      update("useCustomResolution", false);
+    }
   };
 
   const templateValue = SIZE_TEMPLATES.some((t) => t.v === config.targetMinMb) ? String(config.targetMinMb) : "custom";
+  const isAlphaFormat = config.downloadFormat === "webm-alpha" || config.downloadFormat === "png-sequence";
+  const totalFrames = Math.max(1, Math.round(config.fps * config.duration));
 
   return (
     <fieldset disabled={disabled} className={`space-y-4 min-w-0 ${disabled ? "opacity-60" : ""}`}>
@@ -129,7 +184,7 @@ export function ConfigPanel({ config, onChange, disabled = false }: ConfigPanelP
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
           {RESOLUTIONS.map((res) => {
             const p = RESOLUTION_PRESETS[res];
-            const on = config.resolution === res && config.bitrate === p.recommendedBitrate;
+            const on = !config.useCustomResolution && config.resolution === res && config.bitrate === p.recommendedBitrate;
             return (
               <button
                 key={res}
@@ -153,14 +208,34 @@ export function ConfigPanel({ config, onChange, disabled = false }: ConfigPanelP
           <span className={label}>Rasio Canvas</span>
           <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-black/30 border border-white/5">
             {RATIOS.map((r) => (
-              <button key={r} type="button" onClick={() => update("aspectRatio", r)} className={`${segBase} ${config.aspectRatio === r ? segOn : segOff}`}>
+              <button
+                key={r}
+                type="button"
+                onClick={() => onChange({ ...config, aspectRatio: r, useCustomResolution: false })}
+                className={`${segBase} ${!config.useCustomResolution && config.aspectRatio === r ? segOn : segOff}`}
+              >
                 {r}
               </button>
             ))}
           </div>
         </section>
         <section className="space-y-1.5">
-          <span className={label}>Resolusi Video</span>
+          <div className="flex items-center justify-between">
+            <span className={label}>Resolusi Video</span>
+            <button
+              type="button"
+              onClick={toggleCustomResolution}
+              className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-[8px] font-black uppercase transition-all ${
+                config.useCustomResolution
+                  ? "bg-amber-500 text-black"
+                  : "bg-white/5 text-zinc-400 hover:text-white"
+              }`}
+              title="Aktifkan ukuran piksel bebas (Width × Height)"
+            >
+              <SlidersHorizontal className="w-2.5 h-2.5" />
+              Custom
+            </button>
+          </div>
           <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-black/30 border border-white/5">
             {RESOLUTIONS.map((r) => {
               const preset = RESOLUTION_PRESETS[r];
@@ -172,7 +247,7 @@ export function ConfigPanel({ config, onChange, disabled = false }: ConfigPanelP
                   // bitrate, dan target minimum sekaligus agar tidak ada 4K + target Nonaktif.
                   onClick={() => applyPreset(r)}
                   title={`Terapkan ${preset.shortLabel}: ${preset.recommendedBitrate / 1e6} Mbps • minimum ${preset.targetMinMb} MB`}
-                  className={`${segBase} ${config.resolution === r ? segOn : segOff}`}
+                  className={`${segBase} ${!config.useCustomResolution && config.resolution === r ? segOn : segOff}`}
                 >
                   {r}
                 </button>
@@ -181,14 +256,60 @@ export function ConfigPanel({ config, onChange, disabled = false }: ConfigPanelP
           </div>
         </section>
       </div>
+      {config.useCustomResolution && (
+        <section className="p-2.5 rounded-2xl bg-indigo-500/5 border border-indigo-400/30 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[9px] font-black uppercase tracking-wider text-indigo-300">Resolusi Kustom (Genap)</span>
+            <span className="text-[8px] font-mono text-zinc-400">128–7680 × 128–4320</span>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <NumberField
+              ariaLabel="Lebar output kustom (px)"
+              value={config.customWidth}
+              min={128}
+              max={7680}
+              step={2}
+              suffix="W"
+              onCommit={(w) => update("customWidth", Math.round(w / 2) * 2)}
+            />
+            <NumberField
+              ariaLabel="Tinggi output kustom (px)"
+              value={config.customHeight}
+              min={128}
+              max={4320}
+              step={2}
+              suffix="H"
+              onCommit={(h) => update("customHeight", Math.round(h / 2) * 2)}
+            />
+          </div>
+          <div className="grid grid-cols-4 gap-1">
+            {CUSTOM_RES_QUICK.map((q) => {
+              const active = config.customWidth === q.w && config.customHeight === q.h;
+              return (
+                <button
+                  key={q.label}
+                  type="button"
+                  onClick={() => onChange({ ...config, useCustomResolution: true, customWidth: q.w, customHeight: q.h })}
+                  className={`py-1 px-1 rounded-lg text-[8px] font-bold border transition-all ${
+                    active ? "bg-indigo-600 border-indigo-400 text-white" : "bg-black/40 border-white/10 text-zinc-300 hover:border-indigo-400/40"
+                  }`}
+                  title={`${q.w}×${q.h}`}
+                >
+                  {q.label}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
       <p className="text-[8.5px] font-mono text-zinc-500 -mt-2">
-        Output: {dims.width}x{dims.height}
+        Output: {dims.width}×{dims.height} {config.useCustomResolution ? "(Custom)" : `(${config.resolution} • ${config.aspectRatio})`}
       </p>
 
       <div className="grid grid-cols-2 gap-3">
         <section className="space-y-1.5">
-          <span className={label}>Frame Rate</span>
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-black/30 border border-white/5">
+          <span className={label}>Frame Rate (FPS)</span>
+          <div className="grid grid-cols-5 gap-1 p-1 rounded-xl bg-black/30 border border-white/5">
             {FPS_OPTIONS.map((f) => (
               <button key={f} type="button" onClick={() => update("fps", f)} className={`${segBase} ${config.fps === f ? segOn : segOff}`}>
                 {f}
@@ -244,22 +365,118 @@ export function ConfigPanel({ config, onChange, disabled = false }: ConfigPanelP
       <section className="space-y-1.5">
         <div className="flex items-center justify-between">
           <span className={label}>Bitrate Target</span>
-          <span className="text-[9px] font-mono text-indigo-300">{(config.bitrate / 1e6).toFixed(0)} Mbps</span>
+          <div className="flex items-center gap-2">
+            <span className="text-[9px] font-mono text-indigo-300">{(config.bitrate / 1e6).toFixed(0)} Mbps</span>
+            <button
+              type="button"
+              onClick={() => setBitrateCustom((v) => !v)}
+              className={`px-1.5 py-0.5 rounded text-[8px] font-black uppercase transition-all ${
+                bitrateCustom ? "bg-amber-500 text-black" : "bg-white/5 text-zinc-400 hover:text-white"
+              }`}
+            >
+              Custom
+            </button>
+          </div>
         </div>
-        <div className="grid grid-cols-4 gap-1">
+        <div className="grid grid-cols-5 gap-1">
           {BITRATES.map((b) => (
             <button
               key={b.value}
               type="button"
-              onClick={() => update("bitrate", b.value)}
+              onClick={() => {
+                setBitrateCustom(false);
+                update("bitrate", b.value);
+              }}
               className={`py-1.5 rounded-lg text-[8.5px] font-bold border transition-all ${
-                config.bitrate === b.value ? "bg-indigo-600 border-indigo-400 text-white" : "bg-black/30 border-white/5 text-zinc-400 hover:text-white"
+                !bitrateCustom && config.bitrate === b.value ? "bg-indigo-600 border-indigo-400 text-white" : "bg-black/30 border-white/5 text-zinc-400 hover:text-white"
               }`}
             >
               {b.label}
             </button>
           ))}
         </div>
+        {bitrateCustom && (
+          <div className="pt-1">
+            <NumberField
+              ariaLabel="Bitrate kustom (Mbps)"
+              value={Math.round(config.bitrate / 1_000_000)}
+              min={1}
+              max={200}
+              step={5}
+              suffix="Mbps"
+              onCommit={(mbps) => update("bitrate", Math.round(mbps) * 1_000_000)}
+            />
+            <p className="mt-1 text-[8px] text-zinc-500">Custom: 1–200 Mbps (contoh 100 atau 150 Mbps untuk 4K master).</p>
+          </div>
+        )}
+      </section>
+
+      <section className="p-3 rounded-2xl bg-black/30 border border-white/10 space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="flex items-center gap-1.5 text-[9px] font-black uppercase tracking-wider text-zinc-300">
+            <Palette className="w-3 h-3 text-cyan-300" />
+            Latar Belakang Render
+          </span>
+          <span className="text-[8.5px] font-mono text-cyan-300 uppercase">
+            {config.backgroundMode === "custom" ? config.customBackgroundColor : config.backgroundMode}
+          </span>
+        </div>
+        <div className="grid grid-cols-4 gap-1">
+          {BACKGROUND_MODES.map((bg) => {
+            const on = config.backgroundMode === bg.id;
+            return (
+              <button
+                key={bg.id}
+                type="button"
+                title={bg.title}
+                onClick={() => update("backgroundMode", bg.id)}
+                className={`flex items-center justify-center gap-1 py-1.5 px-1 rounded-lg text-[8.5px] font-bold border transition-all ${
+                  on ? "bg-cyan-600/30 border-cyan-400 text-cyan-100" : "bg-black/40 border-white/5 text-zinc-400 hover:text-white"
+                }`}
+              >
+                {bg.swatch && (
+                  <span
+                    className="w-2.5 h-2.5 rounded-full border border-white/30 shrink-0"
+                    style={{ backgroundColor: bg.swatch }}
+                  />
+                )}
+                {bg.id === "transparent" && (
+                  <span className="w-2.5 h-2.5 rounded-sm border border-white/30 shrink-0 bg-checkerboard" />
+                )}
+                <span className="truncate">{bg.label}</span>
+              </button>
+            );
+          })}
+        </div>
+        {config.backgroundMode === "custom" && (
+          <div className="flex items-center gap-2 pt-1">
+            <input
+              type="color"
+              aria-label="Pilih warna background kustom"
+              value={config.customBackgroundColor}
+              onChange={(e) => update("customBackgroundColor", e.target.value)}
+              className="w-9 h-8 rounded-lg bg-transparent border border-white/20 cursor-pointer shrink-0"
+            />
+            <input
+              type="text"
+              aria-label="Kode hex warna background"
+              value={config.customBackgroundColor}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (/^#[0-9a-fA-F]{6}$/.test(v)) update("customBackgroundColor", v);
+              }}
+              placeholder="#0a0d14"
+              className="flex-1 px-2.5 py-1.5 rounded-lg bg-black/50 border border-white/10 text-[10px] font-mono text-cyan-200 outline-none focus:border-cyan-400/60"
+            />
+          </div>
+        )}
+        <p className="text-[8px] text-zinc-500 leading-snug">
+          {config.backgroundMode === "transparent"
+            ? "Mode Transparan: pilih format WebM Alpha atau PNG Seq (ZIP) agar transparansi ikut terekspor. (Kode yang menggambar latar penuh akan menutup warna dasar)."
+            : config.backgroundMode === "green" || config.backgroundMode === "blue"
+            ? "Mode Chroma Key: cocok untuk overlay, teks, logo, atau animasi SVG yang tidak menutup seluruh layar."
+            : "Mengatur warna dasar kanvas sebelum kode animasi digambar."}
+        </p>
       </section>
 
       <section className="p-3 rounded-2xl bg-black/30 border border-white/10 space-y-2">
@@ -327,42 +544,91 @@ export function ConfigPanel({ config, onChange, disabled = false }: ConfigPanelP
         </p>
       </section>
 
-      <div className="grid grid-cols-2 gap-3">
-        <section className="space-y-1.5">
-          <div className="flex items-center justify-between">
-            <span className={label}>Skala (Zoom)</span>
-            <span className="text-[9px] font-mono text-indigo-300">{config.objectScale.toFixed(2)}x</span>
-          </div>
-          <select
-            aria-label="Skala zoom konten"
-            value={config.objectScale}
-            onChange={(e) => update("objectScale", Number(e.target.value))}
-            className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-[10px] text-white font-bold outline-none"
-          >
-            {!ZOOMS.some((z) => z.v === config.objectScale) && <option value={config.objectScale}>{config.objectScale.toFixed(2)}x</option>}
-            {ZOOMS.map((z) => (
-              <option key={z.v} value={z.v} className="bg-zinc-950">
-                {z.label}
-              </option>
-            ))}
-          </select>
-        </section>
-        <section className="space-y-1.5">
-          <span className={label}>Format Video</span>
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-black/30 border border-white/5">
-            {(["mp4", "mov"] as DownloadFormat[]).map((f) => (
-              <button key={f} type="button" onClick={() => update("downloadFormat", f)} className={`${segBase} uppercase ${config.downloadFormat === f ? segOn : segOff}`}>
-                {f}
+      <section className="space-y-1.5">
+        <div className="flex items-center justify-between">
+          <span className={label}>Skala (Zoom)</span>
+          <span className="text-[9px] font-mono text-indigo-300">{config.objectScale.toFixed(2)}x</span>
+        </div>
+        <select
+          aria-label="Skala zoom konten"
+          value={config.objectScale}
+          onChange={(e) => update("objectScale", Number(e.target.value))}
+          className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-[10px] text-white font-bold outline-none"
+        >
+          {!ZOOMS.some((z) => z.v === config.objectScale) && <option value={config.objectScale}>{config.objectScale.toFixed(2)}x</option>}
+          {ZOOMS.map((z) => (
+            <option key={z.v} value={z.v} className="bg-zinc-950">
+              {z.label}
+            </option>
+          ))}
+        </select>
+      </section>
+
+      <section className="space-y-1.5">
+        <div className="flex items-center justify-between">
+          <span className={label}>Format Output</span>
+          {isAlphaFormat && <span className="text-[8px] font-black uppercase text-emerald-400">Alpha Ready</span>}
+        </div>
+        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-black/30 border border-white/5">
+          {FORMAT_OPTIONS.map((f) => {
+            const on = config.downloadFormat === f.id;
+            return (
+              <button
+                key={f.id}
+                type="button"
+                title={f.title}
+                onClick={() => update("downloadFormat", f.id)}
+                className={`py-1.5 px-2 rounded-lg text-left transition-all border ${
+                  on
+                    ? f.id === "webm-alpha" || f.id === "png-sequence"
+                      ? "bg-emerald-600/30 border-emerald-400 text-emerald-100 shadow"
+                      : "bg-indigo-600 border-indigo-400 text-white shadow"
+                    : "border-transparent text-zinc-400 hover:text-white hover:bg-white/5"
+                }`}
+              >
+                <span className="block text-[10px] font-black uppercase leading-tight">{f.label}</span>
+                <span className="block text-[7.5px] font-mono opacity-80">{f.sub}</span>
               </button>
-            ))}
+            );
+          })}
+        </div>
+        {config.downloadFormat === "mov" && (
+          <p className="text-[8px] text-amber-400/80">
+            MOV memakai video H.264 yang sama dengan MP4 (ekstensi .mov), bukan encoding QuickTime ProRes.
+          </p>
+        )}
+        {config.downloadFormat === "webm-alpha" && (
+          <p className="text-[8px] text-emerald-300/80">
+            WebM Alpha (VP9/VP8) mendukung transparansi langsung di CapCut/Premiere/AE. Durasi render = durasi video ({config.duration}s).
+          </p>
+        )}
+        {config.downloadFormat === "png-sequence" && (
+          <p className="text-[8px] text-emerald-300/80">
+            PNG Sequence mengekspor {totalFrames} frame PNG lossless + alpha murni dalam 1 file ZIP.
+            {totalFrames > 300 && dims.width >= 2560 && " (Resolusi tinggi + banyak frame dapat memakan RAM cukup besar)."}
+          </p>
+        )}
+      </section>
+
+      <section className="p-3 rounded-2xl bg-black/30 border border-white/10">
+        <label className="flex items-start justify-between gap-3 cursor-pointer">
+          <div className="space-y-0.5">
+            <span className="flex items-center gap-1.5 text-[9.5px] font-black uppercase tracking-wider text-zinc-200">
+              <FileCode2 className="w-3.5 h-3.5 text-amber-300" />
+              Auto-Backup Kode Sumber
+            </span>
+            <p className="text-[8px] text-zinc-400 leading-snug">
+              Ikut simpan file <code className="text-amber-300">.js</code> secara otomatis saat download video (dan masuk folder <code className="text-amber-300">sources/</code> pada Bulk ZIP) agar mudah di-render ulang kapan saja.
+            </p>
           </div>
-        </section>
-      </div>
-      {config.downloadFormat === "mov" && (
-        <p className="text-[8px] text-amber-400/80 -mt-2">
-          MOV memakai video H.264 yang sama dengan MP4 (ekstensi .mov), bukan encoding QuickTime khusus Apple.
-        </p>
-      )}
+          <input
+            type="checkbox"
+            checked={config.autoBackupCode}
+            onChange={(e) => update("autoBackupCode", e.target.checked)}
+            className="mt-1 w-4 h-4 accent-amber-400 rounded cursor-pointer shrink-0"
+          />
+        </label>
+      </section>
     </fieldset>
   );
 }

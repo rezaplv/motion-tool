@@ -7,9 +7,13 @@ export type ResolutionPreset = "720p" | "1080p" | "2K" | "4K";
 
 export type AspectRatio = "16:9" | "16:10" | "9:16" | "1:1";
 
-export type DownloadFormat = "mp4" | "mov";
+export type DownloadFormat = "mp4" | "mov" | "webm-alpha" | "png-sequence";
 
 export type RenderEngine = "turbo" | "realtime" | "compatibility";
+
+export type RenderBackgroundMode = "code" | "transparent" | "black" | "white" | "green" | "blue" | "custom";
+
+export type HardwarePreference = "auto" | "gpu" | "cpu";
 
 export type TargetSizeMode = "template" | "custom";
 
@@ -65,6 +69,9 @@ export const RESOLUTION_PRESETS: Record<ResolutionPreset, ResolutionInfo> = {
 export interface VideoConfig {
   resolution: ResolutionPreset;
   aspectRatio: AspectRatio;
+  useCustomResolution: boolean;
+  customWidth: number;
+  customHeight: number;
   fps: number;
   duration: number; // detik
   bitrate: number; // bps
@@ -73,11 +80,18 @@ export interface VideoConfig {
   objectScale: number; // zoom konten, 1 = normal
   downloadFormat: DownloadFormat;
   renderEngine: RenderEngine;
+  hardwarePreference: HardwarePreference;
+  backgroundMode: RenderBackgroundMode;
+  customBackgroundColor: string;
+  autoBackupCode: boolean;
 }
 
 export const DEFAULT_VIDEO_CONFIG: VideoConfig = {
   resolution: "1080p",
   aspectRatio: "16:9",
+  useCustomResolution: false,
+  customWidth: 1920,
+  customHeight: 1080,
   fps: 30,
   duration: 10,
   bitrate: RESOLUTION_PRESETS["1080p"].recommendedBitrate,
@@ -86,6 +100,10 @@ export const DEFAULT_VIDEO_CONFIG: VideoConfig = {
   objectScale: 1,
   downloadFormat: "mp4",
   renderEngine: "turbo",
+  hardwarePreference: "auto",
+  backgroundMode: "code",
+  customBackgroundColor: "#0a0d14",
+  autoBackupCode: false,
 };
 
 /** Perbaiki config lama/rusak dari localStorage agar selalu valid. */
@@ -93,11 +111,23 @@ export function normalizeConfig(raw: Partial<VideoConfig> & Record<string, unkno
   const c = { ...DEFAULT_VIDEO_CONFIG, ...raw } as VideoConfig;
   if (!(c.resolution in RESOLUTION_PRESETS)) c.resolution = DEFAULT_VIDEO_CONFIG.resolution;
   if (!["16:9", "16:10", "9:16", "1:1"].includes(c.aspectRatio)) c.aspectRatio = "16:9";
-  if (!["mp4", "mov"].includes(c.downloadFormat)) c.downloadFormat = "mp4";
+  if (!["mp4", "mov", "webm-alpha", "png-sequence"].includes(c.downloadFormat)) c.downloadFormat = "mp4";
   if (!["turbo", "realtime", "compatibility"].includes(c.renderEngine)) c.renderEngine = "turbo";
+  if (!["auto", "gpu", "cpu"].includes(c.hardwarePreference)) c.hardwarePreference = "auto";
+  if (!["code", "transparent", "black", "white", "green", "blue", "custom"].includes(c.backgroundMode)) {
+    c.backgroundMode = "code";
+  }
+  if (typeof c.customBackgroundColor !== "string" || !/^#[0-9a-fA-F]{6}$/.test(c.customBackgroundColor)) {
+    c.customBackgroundColor = DEFAULT_VIDEO_CONFIG.customBackgroundColor;
+  }
   if (!["template", "custom"].includes(c.targetSizeMode)) c.targetSizeMode = "template";
+  c.useCustomResolution = Boolean(c.useCustomResolution);
+  c.autoBackupCode = Boolean(c.autoBackupCode);
   const num = (v: unknown, d: number, min: number, max: number) =>
     typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : d;
+  const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
+  c.customWidth = even(num(c.customWidth, 1920, 128, 7680));
+  c.customHeight = even(num(c.customHeight, 1080, 128, 4320));
   c.fps = Math.round(num(c.fps, 30, 1, 60));
   c.duration = num(c.duration, 10, 1, 300);
   c.bitrate = Math.round(num(c.bitrate, 25_000_000, 500_000, 200_000_000));

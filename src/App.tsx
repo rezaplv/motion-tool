@@ -18,7 +18,14 @@ import { DEFAULT_CANVAS_CODE, DEFAULT_SVG_CODE } from "./lib/promptTemplate";
 import { generateBuilderCode } from "./lib/builderCodeGen";
 import { generateCanvasBuilderCode } from "./lib/builderCanvasCodeGen";
 import { compileForMode } from "./lib/compile";
-import { renderVideo, downloadBlob, canUseWebCodecs, RenderCancelled } from "./lib/renderEngine";
+import {
+  renderVideo,
+  downloadBlob,
+  canUseWebCodecs,
+  RenderCancelled,
+  createSourceBackupBlob,
+  formatDownloadLabel,
+} from "./lib/renderEngine";
 import { loadAssetMap, assetKey } from "./lib/assets";
 import { downloadCover } from "./lib/cover";
 import { createLog } from "./lib/logger";
@@ -176,16 +183,30 @@ export default function App() {
       return;
     }
 
-    // Video disusun di memori browser sebelum didownload. File sangat besar bisa membuat tab kehabisan memori.
-    const estMb = (config.bitrate * config.duration) / 8 / 1048576;
-    if (
-      estMb > 1500 &&
-      !window.confirm(
-        `Perkiraan ukuran video ~${Math.round(estMb)} MB (${(config.bitrate / 1e6).toFixed(0)} Mbps x ${config.duration} detik). ` +
-          `File sebesar ini bisa membuat browser kehabisan memori. Lanjutkan? (Saran: kecilkan durasi atau bitrate.)`
-      )
-    ) {
-      return;
+    // Video / PNG Sequence disusun di memori browser sebelum didownload. File sangat besar bisa membuat tab kehabisan memori.
+    if (config.downloadFormat === "png-sequence") {
+      const totalFrames = Math.max(1, Math.round(config.fps * config.duration));
+      const estPngMb = (totalFrames * dims.width * dims.height * 0.45) / 1048576;
+      if (
+        (totalFrames > 300 || estPngMb > 600) &&
+        !window.confirm(
+          `PNG Sequence akan merender ${totalFrames} frame PNG lossless (${dims.width}×${dims.height}, perkiraan ~${Math.round(estPngMb)} MB di RAM). ` +
+            `Untuk durasi panjang/4K proses ini cukup berat bagi tab browser. Lanjutkan?`
+        )
+      ) {
+        return;
+      }
+    } else {
+      const estMb = (config.bitrate * config.duration) / 8 / 1048576;
+      if (
+        estMb > 1500 &&
+        !window.confirm(
+          `Perkiraan ukuran video ~${Math.round(estMb)} MB (${(config.bitrate / 1e6).toFixed(0)} Mbps x ${config.duration} detik). ` +
+            `File sebesar ini bisa membuat browser kehabisan memori. Lanjutkan? (Saran: kecilkan durasi atau bitrate.)`
+        )
+      ) {
+        return;
+      }
     }
 
     cancelRenderRef.current = false;
@@ -195,7 +216,7 @@ export default function App() {
     const started = performance.now();
     addLog(
       "info",
-      `Mulai render ${engineMode.toUpperCase()} → ${config.downloadFormat.toUpperCase()} ${dims.width}x${dims.height}, ${config.fps} FPS, ${config.duration}s, engine ${config.renderEngine}.`
+      `Mulai render ${engineMode.toUpperCase()} → ${formatDownloadLabel(config.downloadFormat)} ${dims.width}×${dims.height}, ${config.fps} FPS, ${config.duration}s, BG ${config.backgroundMode}, engine ${config.renderEngine} (${config.hardwarePreference.toUpperCase()}).`
     );
 
     try {
@@ -212,6 +233,9 @@ export default function App() {
         assets: map,
         downloadFormat: config.downloadFormat,
         renderEngine: config.renderEngine,
+        hardwarePreference: config.hardwarePreference,
+        backgroundMode: config.backgroundMode,
+        customBackgroundColor: config.customBackgroundColor,
         onLog: addLog,
         isCancelled: () => cancelRenderRef.current,
         onProgress: (p) => {
@@ -221,15 +245,37 @@ export default function App() {
         },
       });
       downloadBlob(result.blob, result.filename);
+
+      if (config.autoBackupCode) {
+        const srcBlob = createSourceBackupBlob({
+          code: activeCode,
+          mode: engineMode,
+          width: dims.width,
+          height: dims.height,
+          fps: config.fps,
+          duration: config.duration,
+          format: config.downloadFormat,
+          backgroundMode: config.backgroundMode,
+          customBackgroundColor: config.customBackgroundColor,
+        });
+        const srcName = result.filename.replace(/\.[^.]+$/, "") + ".js";
+        setTimeout(() => downloadBlob(srcBlob, srcName), 300);
+        addLog("info", `Auto-Backup kode sumber diunduh: ${srcName}`);
+      }
+
       const secs = ((performance.now() - started) / 1000).toFixed(1);
       const finalSizeMb = result.blob.size / 1048576;
-      const targetNote = config.targetMinMb > 0 ? ` • target minimum ${config.targetMinMb} MB ${finalSizeMb + 0.01 >= config.targetMinMb ? "terpenuhi" : "tidak terpenuhi"}` : " • ukuran native (target nonaktif)";
+      const isMp4OrMov = result.container === "mp4";
+      const targetNote =
+        isMp4OrMov && config.targetMinMb > 0
+          ? ` • target minimum ${config.targetMinMb} MB ${finalSizeMb + 0.01 >= config.targetMinMb ? "terpenuhi" : "tidak terpenuhi"}`
+          : " • ukuran native";
       addLog("success", `Render selesai dalam ${secs} dtk (${result.usedEngine}, ${finalSizeMb.toFixed(2)} MB${targetNote}): ${result.filename}`);
       showToast(
         "success",
-        config.targetMinMb > 0
-          ? `Render selesai! ${finalSizeMb.toFixed(2)} MB (target ${config.targetMinMb} MB terpenuhi). Video sedang didownload.`
-          : `Render selesai! ${finalSizeMb.toFixed(2)} MB (ukuran native). Video sedang didownload.`
+        isMp4OrMov && config.targetMinMb > 0
+          ? `Render selesai! ${finalSizeMb.toFixed(2)} MB (target ${config.targetMinMb} MB terpenuhi).${config.autoBackupCode ? " + Backup .js" : ""}`
+          : `Render ${formatDownloadLabel(config.downloadFormat)} selesai! ${finalSizeMb.toFixed(2)} MB.${config.autoBackupCode ? " + Backup .js" : ""}`
       );
 
       // Simpan hash ke history (Local Similarity Checker)
@@ -279,6 +325,8 @@ export default function App() {
         fps: config.fps,
         duration: config.duration,
         objectScale: config.objectScale,
+        backgroundMode: config.backgroundMode,
+        customBackgroundColor: config.customBackgroundColor,
         assets: map,
         time: effectivePoster,
         format: coverFormat,
@@ -297,7 +345,8 @@ export default function App() {
   /** Dipanggil Prompt AI Canvas saat prompt disalin: samakan Config dengan isi prompt. */
   function applyConfigFromPrompt(patch: Partial<VideoConfig>): boolean {
     if (busy) return false;
-    setConfig({ ...config, ...patch });
+    const resetCustom = patch.resolution !== undefined || patch.aspectRatio !== undefined;
+    setConfig({ ...config, ...patch, ...(resetCustom ? { useCustomResolution: false } : {}) });
     const parts = [
       patch.duration !== undefined && `durasi ${patch.duration}s`,
       patch.aspectRatio && `rasio ${patch.aspectRatio}`,
@@ -561,6 +610,8 @@ export default function App() {
             fps={config.fps}
             duration={config.duration}
             objectScale={config.objectScale}
+            backgroundMode={config.backgroundMode}
+            customBackgroundColor={config.customBackgroundColor}
             assets={assetMap}
             adaptivePreview={adaptivePreview}
             onToggleAdaptive={() => setAdaptivePreview(!adaptivePreview)}
@@ -598,6 +649,7 @@ export default function App() {
             width={dims.width}
             height={dims.height}
             onEngineChange={(e) => setConfig({ ...config, renderEngine: e })}
+            onHardwareChange={(hw) => setConfig({ ...config, hardwarePreference: hw })}
             isRendering={isRendering}
             disabled={busy}
             progress={renderProgress}
@@ -679,6 +731,8 @@ export default function App() {
                 fps={config.fps}
                 duration={config.duration}
                 objectScale={config.objectScale}
+                backgroundMode={config.backgroundMode}
+                customBackgroundColor={config.customBackgroundColor}
                 assets={assetMap}
                 posterTime={effectivePoster}
                 onPosterTimeChange={setPosterTime}

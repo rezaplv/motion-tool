@@ -2,10 +2,22 @@ import type { VideoConfig } from "../types";
 import { RESOLUTION_PRESETS } from "../types";
 
 /**
- * Dimensi output dari preset resolusi + rasio.
+ * Dimensi output dari preset resolusi + rasio, atau resolusi kustom jika diaktifkan.
  * Sisi pendek mengikuti tinggi preset (mis. 1080p => sisi pendek 1080). Selalu genap untuk H.264.
  */
-export function getOutputDimensions(config: Pick<VideoConfig, "resolution" | "aspectRatio">) {
+export function getOutputDimensions(
+  config: Pick<VideoConfig, "resolution" | "aspectRatio"> &
+    Partial<Pick<VideoConfig, "useCustomResolution" | "customWidth" | "customHeight">>
+) {
+  if (config.useCustomResolution && config.customWidth && config.customHeight) {
+    const even = (n: number, min: number, max: number) =>
+      Math.max(min, Math.min(max, Math.round(n / 2) * 2));
+    return {
+      width: even(config.customWidth, 128, 7680),
+      height: even(config.customHeight, 128, 4320),
+    };
+  }
+
   const preset = RESOLUTION_PRESETS[config.resolution] ?? RESOLUTION_PRESETS["1080p"];
   switch (config.aspectRatio) {
     case "9:16":

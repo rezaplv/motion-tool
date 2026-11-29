@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Camera } from "lucide-react";
-import type { AssetMap, EngineMode } from "../types";
+import type { AssetMap, EngineMode, RenderBackgroundMode } from "../types";
 import { compileForMode } from "../lib/compile";
 import { createFrameSource } from "../lib/frameSource";
 import { fitDimensions } from "../lib/dimensions";
@@ -13,6 +13,8 @@ interface CoverPanelProps {
   fps: number;
   duration: number;
   objectScale: number;
+  backgroundMode?: RenderBackgroundMode;
+  customBackgroundColor?: string;
   assets: AssetMap | null;
   posterTime: number;
   onPosterTimeChange: (t: number) => void;
@@ -23,7 +25,7 @@ interface CoverPanelProps {
 }
 
 export function CoverPanel(props: CoverPanelProps) {
-  const { mode, code, width, height, fps, duration, objectScale, assets, posterTime } = props;
+  const { mode, code, width, height, fps, duration, objectScale, backgroundMode, customBackgroundColor, assets, posterTime } = props;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [error, setError] = useState<string | null>(null);
   const thumb = fitDimensions(width, height, 360, 360);
@@ -37,7 +39,18 @@ export function CoverPanel(props: CoverPanelProps) {
     const canvas = canvasRef.current;
     if (!canvas || !compiled || !assets) return;
     let cancelled = false;
-    const source = createFrameSource({ compiled, width: thumb.width, height: thumb.height, fps, duration, objectScale, assets, canvas });
+    const source = createFrameSource({
+      compiled,
+      width: thumb.width,
+      height: thumb.height,
+      fps,
+      duration,
+      objectScale,
+      backgroundMode,
+      customBackgroundColor,
+      assets,
+      canvas,
+    });
     const t = setTimeout(() => {
       const totalFrames = Math.max(1, Math.round(fps * duration));
       source
@@ -50,7 +63,7 @@ export function CoverPanel(props: CoverPanelProps) {
       clearTimeout(t);
       source.dispose();
     };
-  }, [compiled, assets, thumb.width, thumb.height, fps, duration, objectScale, posterTime]);
+  }, [compiled, assets, thumb.width, thumb.height, fps, duration, objectScale, backgroundMode, customBackgroundColor, posterTime]);
 
   const shownError = compileError || error;
 
