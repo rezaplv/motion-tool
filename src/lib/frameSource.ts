@@ -63,13 +63,104 @@ interface BgOverrideState {
   height: number;
   foregroundDrawn: boolean;
   skippedCount: number;
+  lastFullRect: { x: number; y: number; w: number; h: number } | null;
+}
+
+interface GradientTrack {
+  hasOpaqueDark: boolean;
+  hasNonDark: boolean;
+}
+
+/** Analisis warna CSS untuk mendeteksi warna hitam/gelap murni (vignette/letterbox). */
+function parseDarkness(raw: string): { transparent: boolean; dark: boolean } {
+  const s = raw.trim().toLowerCase();
+  if (s === "transparent") return { transparent: true, dark: true };
+  if (s === "black") return { transparent: false, dark: true };
+
+  let r = -1;
+  let g = -1;
+  let b = -1;
+  let a = 1;
+
+  if (s.startsWith("#")) {
+    const hex = s.slice(1);
+    if (hex.length === 3 || hex.length === 4) {
+      r = parseInt(hex[0] + hex[0], 16);
+      g = parseInt(hex[1] + hex[1], 16);
+      b = parseInt(hex[2] + hex[2], 16);
+      if (hex.length === 4) a = parseInt(hex[3] + hex[3], 16) / 255;
+    } else if (hex.length === 6 || hex.length === 8) {
+      r = parseInt(hex.slice(0, 2), 16);
+      g = parseInt(hex.slice(2, 4), 16);
+      b = parseInt(hex.slice(4, 6), 16);
+      if (hex.length === 8) a = parseInt(hex.slice(6, 8), 16) / 255;
+    }
+  } else if (s.startsWith("rgb")) {
+    const nums = s.match(/[\d.]+%?/g);
+    if (nums && nums.length >= 3) {
+      const ch = (v: string) => (v.endsWith("%") ? (parseFloat(v) / 100) * 255 : parseFloat(v));
+      r = ch(nums[0]);
+      g = ch(nums[1]);
+      b = ch(nums[2]);
+      if (nums.length >= 4) {
+        a = nums[3].endsWith("%") ? parseFloat(nums[3]) / 100 : parseFloat(nums[3]);
+      }
+    }
+  } else if (s.startsWith("hsl")) {
+    const nums = s.match(/[\d.]+%?/g);
+    if (nums && nums.length >= 3) {
+      const l = parseFloat(nums[2]);
+      if (nums.length >= 4) {
+        a = nums[3].endsWith("%") ? parseFloat(nums[3]) / 100 : parseFloat(nums[3]);
+      }
+      if (a <= 0.02) return { transparent: true, dark: true };
+      return { transparent: false, dark: l <= 16 };
+    }
+  }
+
+  if (r < 0 || Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) {
+    return { transparent: false, dark: false };
+  }
+  if (a <= 0.02) return { transparent: true, dark: true };
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+  return { transparent: false, dark: lum <= 45 && chroma <= 38 };
+}
+
+const gradientMeta = new WeakMap<CanvasGradient, GradientTrack>();
+
+function trackGradient(grad: CanvasGradient): CanvasGradient {
+  const track: GradientTrack = { hasOpaqueDark: false, hasNonDark: false };
+  gradientMeta.set(grad, track);
+  const origAdd = grad.addColorStop.bind(grad);
+  grad.addColorStop = (offset: number, color: string) => {
+    const info = parseDarkness(color);
+    if (!info.transparent) {
+      if (info.dark) track.hasOpaqueDark = true;
+      else track.hasNonDark = true;
+    }
+    return origAdd(offset, color);
+  };
+  return grad;
+}
+
+function isDarkOverlayStyle(style: CanvasRenderingContext2D["fillStyle"]): boolean {
+  if (typeof style === "string") {
+    const info = parseDarkness(style);
+    return !info.transparent && info.dark;
+  }
+  if (typeof CanvasGradient !== "undefined" && style instanceof CanvasGradient) {
+    const t = gradientMeta.get(style);
+    return Boolean(t && t.hasOpaqueDark && !t.hasNonDark);
+  }
+  return false;
 }
 
 /**
  * Pasang pengaman di context: radius negatif pada arc/ellipse (sering muncul di kode AI
  * saat animasi menyusut), drawImage dengan gambar rusak tidak lagi melempar error,
  * dan smart background override agar mode Green Screen / Transparan / Custom
- * otomatis mengganti fillRect latar belakang penuh bawaan kode AI.
+ * otomatis mengganti fillRect latar belakang penuh & vignette gelap bawaan kode AI.
  */
 function hardenContext(ctx: CanvasRenderingContext2D) {
   const anyCtx = ctx as unknown as Record<string, unknown>;
@@ -87,6 +178,40 @@ function hardenContext(ctx: CanvasRenderingContext2D) {
     w >= st.width * 0.94 &&
     h >= st.height * 0.94;
 
+  const isEdgeVignetteOrBar = (st: BgOverrideState, x: number, y: number, w: number, h: number) => {
+    const fullW = x <= st.width * 0.06 && w >= st.width * 0.94;
+    const fullH = y <= st.height * 0.06 && h >= st.height * 0.94;
+    const topBand = y <= st.height * 0.06 && h <= st.height * 0.5;
+    const bottomBand = y + h >= st.height * 0.94 && h <= st.height * 0.5;
+    const leftBand = x <= st.width * 0.06 && w <= st.width * 0.4;
+    const rightBand = x + w >= st.width * 0.94 && w <= st.width * 0.4;
+    return (fullW && (fullH || topBand || bottomBand)) || (fullH && (leftBand || rightBand));
+  };
+
+  const origCreateLin = ctx.createLinearGradient.bind(ctx);
+  ctx.createLinearGradient = (x0, y0, x1, y1) => trackGradient(origCreateLin(x0, y0, x1, y1));
+
+  const origCreateRad = ctx.createRadialGradient.bind(ctx);
+  ctx.createRadialGradient = (x0, y0, r0, x1, y1, r1) => trackGradient(origCreateRad(x0, y0, r0, x1, y1, r1));
+
+  const origBeginPath = ctx.beginPath.bind(ctx);
+  ctx.beginPath = () => {
+    const st = anyCtx.__bgState as BgOverrideState | undefined;
+    if (st) st.lastFullRect = null;
+    origBeginPath();
+  };
+
+  const origRect = ctx.rect.bind(ctx);
+  ctx.rect = (x: number, y: number, w: number, h: number) => {
+    const st = anyCtx.__bgState as BgOverrideState | undefined;
+    if (st && st.override && isEdgeVignetteOrBar(st, x, y, w, h)) {
+      st.lastFullRect = { x, y, w, h };
+    } else if (st) {
+      st.lastFullRect = null;
+    }
+    origRect(x, y, w, h);
+  };
+
   const origFillRect = ctx.fillRect.bind(ctx);
   const origClearRect = ctx.clearRect.bind(ctx);
   anyCtx.__origFillRect = origFillRect;
@@ -94,16 +219,21 @@ function hardenContext(ctx: CanvasRenderingContext2D) {
 
   ctx.fillRect = (x: number, y: number, w: number, h: number) => {
     const st = anyCtx.__bgState as BgOverrideState | undefined;
-    if (
-      st &&
-      st.override &&
-      !st.foregroundDrawn &&
-      st.skippedCount < 2 &&
-      ctx.globalCompositeOperation === "source-over" &&
-      isFullCanvasRect(st, x, y, w, h)
-    ) {
-      st.skippedCount += 1;
-      return;
+    if (st && st.override) {
+      const comp = ctx.globalCompositeOperation;
+      // 1) Latar belakang penuh di awal frame sebelum objek utama digambar
+      if (!st.foregroundDrawn && st.skippedCount < 2 && comp === "source-over" && isFullCanvasRect(st, x, y, w, h)) {
+        st.skippedCount += 1;
+        return;
+      }
+      // 2) Vignette gelap / bar letterbox hitam di tepi atau penuh layar setelah objek digambar
+      if (
+        (comp === "source-over" || comp === "multiply" || comp === "darken") &&
+        isEdgeVignetteOrBar(st, x, y, w, h) &&
+        isDarkOverlayStyle(ctx.fillStyle)
+      ) {
+        return;
+      }
     }
     markForeground();
     origFillRect(x, y, w, h);
@@ -132,6 +262,14 @@ function hardenContext(ctx: CanvasRenderingContext2D) {
 
   const origFill = ctx.fill.bind(ctx) as (...args: unknown[]) => void;
   (ctx as unknown as { fill: (...args: unknown[]) => void }).fill = (...args: unknown[]) => {
+    const st = anyCtx.__bgState as BgOverrideState | undefined;
+    if (st && st.override && st.lastFullRect && ctx.globalCompositeOperation === "source-over") {
+      const r = st.lastFullRect;
+      st.lastFullRect = null;
+      if ((!st.foregroundDrawn && isFullCanvasRect(st, r.x, r.y, r.w, r.h)) || isDarkOverlayStyle(ctx.fillStyle)) {
+        return;
+      }
+    }
     markForeground();
     origFill(...args);
   };
@@ -286,6 +424,7 @@ export function paintCanvasFrame(
     height,
     foregroundDrawn: false,
     skippedCount: 0,
+    lastFullRect: null,
   } satisfies BgOverrideState;
 
   try {
