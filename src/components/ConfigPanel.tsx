@@ -1,14 +1,18 @@
 import { useEffect, useState } from "react";
-import { Crown, FileCode2, Palette, SlidersHorizontal } from "lucide-react";
+import { Crown, FileCode2, FileText, Gauge, Palette, Repeat, RotateCcw, SlidersHorizontal, Sparkles } from "lucide-react";
 import type {
   AspectRatio,
+  ColorGradeConfig,
   DownloadFormat,
+  PlaybackDirection,
   RenderBackgroundMode,
   ResolutionPreset,
   VideoConfig,
 } from "../types";
-import { RESOLUTION_PRESETS } from "../types";
+import { DEFAULT_COLOR_GRADE, RESOLUTION_PRESETS } from "../types";
 import { getOutputDimensions } from "../lib/dimensions";
+import { buildOutputFilename } from "../lib/renderEngine";
+import { isColorGradeActive } from "../lib/frameSource";
 
 interface ConfigPanelProps {
   config: VideoConfig;
@@ -43,6 +47,13 @@ const BACKGROUND_MODES: { id: RenderBackgroundMode; label: string; swatch?: stri
   { id: "white", label: "Putih", swatch: "#ffffff", title: "Putih bersih (#FFFFFF)" },
   { id: "custom", label: "Custom", title: "Pilih warna kustom sendiri" },
 ];
+const SPEED_PRESETS = [0.5, 0.75, 1, 1.5, 2];
+const DIRECTION_OPTIONS: { id: PlaybackDirection; label: string; title: string }[] = [
+  { id: "normal", label: "Normal", title: "Putar maju normal (0 → akhir)" },
+  { id: "reverse", label: "Reverse", title: "Putar mundur (akhir → 0)" },
+  { id: "ping-pong", label: "Ping-Pong", title: "Maju lalu mundur mulus — otomatis jadi 100% Seamless Loop!" },
+];
+const HUE_QUICK = [0, 60, 120, 180, 240, 300];
 const FORMAT_OPTIONS: { id: DownloadFormat; label: string; sub: string; title: string }[] = [
   { id: "mp4", label: "MP4", sub: "H.264 Universal", title: "MP4 H.264 — kompatibel di semua platform & microstock" },
   { id: "mov", label: "MOV", sub: "H.264 .mov", title: "MOV H.264 — kontainer .mov untuk editor video" },
@@ -168,6 +179,29 @@ export function ConfigPanel({ config, onChange, disabled = false }: ConfigPanelP
   const templateValue = SIZE_TEMPLATES.some((t) => t.v === config.targetMinMb) ? String(config.targetMinMb) : "custom";
   const isAlphaFormat = config.downloadFormat === "webm-alpha" || config.downloadFormat === "png-sequence";
   const totalFrames = Math.max(1, Math.round(config.fps * config.duration));
+  const colorGradeActive = isColorGradeActive(config.colorGrade);
+  const updateColorGrade = <K extends keyof ColorGradeConfig>(key: K, value: ColorGradeConfig[K]) =>
+    update("colorGrade", { ...config.colorGrade, [key]: value });
+  const previewExt =
+    config.downloadFormat === "png-sequence"
+      ? "zip"
+      : config.downloadFormat === "webm-alpha"
+      ? "webm"
+      : config.downloadFormat;
+  const previewFilename = buildOutputFilename({
+    ext: previewExt,
+    outputName: config.outputName,
+    appendSpecsToName: config.appendSpecsToName,
+    width: dims.width,
+    height: dims.height,
+    fps: config.fps,
+    defaultPrefix:
+      config.downloadFormat === "png-sequence"
+        ? "motion_png_seq"
+        : config.downloadFormat === "webm-alpha"
+        ? "motion_alpha"
+        : "motion_video",
+  });
 
   return (
     <fieldset disabled={disabled} className={`space-y-4 min-w-0 ${disabled ? "opacity-60" : ""}`}>
@@ -361,6 +395,84 @@ export function ConfigPanel({ config, onChange, disabled = false }: ConfigPanelP
           )}
         </section>
       </div>
+
+      {/* Kontrol Waktu & Auto-Seamless Loop */}
+      <section className="p-3 rounded-2xl bg-black/30 border border-white/10 space-y-2.5">
+        <div className="flex items-center justify-between">
+          <span className="flex items-center gap-1.5 text-[9px] font-black uppercase tracking-wider text-zinc-300">
+            <Repeat className="w-3 h-3 text-cyan-300" />
+            Kontrol Waktu &amp; Loop
+          </span>
+          {config.playbackDirection === "ping-pong" ? (
+            <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/40 text-[7.5px] font-black uppercase text-emerald-300">
+              Auto Seamless Loop
+            </span>
+          ) : (
+            <span className="text-[8.5px] font-mono text-indigo-300">{config.playbackSpeed.toFixed(2)}x</span>
+          )}
+        </div>
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-black/40 border border-white/5">
+          {DIRECTION_OPTIONS.map((d) => (
+            <button
+              key={d.id}
+              type="button"
+              title={d.title}
+              onClick={() => update("playbackDirection", d.id)}
+              className={`${segBase} ${
+                config.playbackDirection === d.id
+                  ? d.id === "ping-pong"
+                    ? "bg-emerald-600 text-white shadow"
+                    : "bg-indigo-600 text-white shadow"
+                  : segOff
+              }`}
+            >
+              {d.label}
+            </button>
+          ))}
+        </div>
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className="flex items-center gap-1 text-[8.5px] font-bold uppercase text-zinc-400">
+              <Gauge className="w-2.5 h-2.5" />
+              Kecepatan Animasi
+            </span>
+            <span className="text-[9px] font-mono text-amber-300">{config.playbackSpeed.toFixed(2)}x</span>
+          </div>
+          <input
+            type="range"
+            aria-label="Kecepatan animasi"
+            min={0.25}
+            max={3}
+            step={0.05}
+            value={config.playbackSpeed}
+            onChange={(e) => update("playbackSpeed", Number(e.target.value))}
+            className="w-full accent-cyan-400"
+          />
+          <div className="grid grid-cols-5 gap-1">
+            {SPEED_PRESETS.map((sp) => (
+              <button
+                key={sp}
+                type="button"
+                onClick={() => update("playbackSpeed", sp)}
+                className={`py-1 rounded-lg text-[8.5px] font-bold border transition-all ${
+                  config.playbackSpeed === sp
+                    ? "bg-cyan-600/30 border-cyan-400 text-cyan-100"
+                    : "bg-black/40 border-white/10 text-zinc-400 hover:text-white"
+                }`}
+              >
+                {sp}x
+              </button>
+            ))}
+          </div>
+        </div>
+        <p className="text-[8px] text-zinc-500 leading-snug">
+          {config.playbackDirection === "ping-pong"
+            ? "Ping-Pong memutar animasi maju lalu mundur mulus sehingga akhir video menyambung sempurna ke frame 0."
+            : config.playbackDirection === "reverse"
+            ? "Reverse memutar animasi mundur dari frame terakhir ke awal."
+            : "Ubah kecepatan animasi (0.25x–3x) tanpa perlu mengedit angka di dalam kode JS."}
+        </p>
+      </section>
 
       <section className="space-y-1.5">
         <div className="flex items-center justify-between">
@@ -564,6 +676,163 @@ export function ConfigPanel({ config, onChange, disabled = false }: ConfigPanelP
             </option>
           ))}
         </select>
+      </section>
+
+      {/* Quick Color Grading & Hue Shift */}
+      <section className="p-3 rounded-2xl bg-black/30 border border-white/10 space-y-2.5">
+        <div className="flex items-center justify-between">
+          <span className="flex items-center gap-1.5 text-[9px] font-black uppercase tracking-wider text-zinc-300">
+            <Sparkles className="w-3 h-3 text-fuchsia-300" />
+            Color Grading &amp; Hue Shift
+          </span>
+          {colorGradeActive ? (
+            <button
+              type="button"
+              onClick={() => update("colorGrade", { ...DEFAULT_COLOR_GRADE })}
+              className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-fuchsia-500/20 border border-fuchsia-400/40 text-[8px] font-black uppercase text-fuchsia-200 hover:bg-fuchsia-500/30"
+              title="Kembalikan semua slider warna ke normal"
+            >
+              <RotateCcw className="w-2.5 h-2.5" />
+              Reset
+            </button>
+          ) : (
+            <span className="text-[8px] font-mono text-zinc-500">Normal</span>
+          )}
+        </div>
+
+        {/* Hue Shift */}
+        <div className="space-y-1">
+          <div className="flex items-center justify-between">
+            <span className="text-[8.5px] font-bold text-zinc-400">Hue Shift (Variasi Warna)</span>
+            <span className="text-[9px] font-mono text-fuchsia-300">{config.colorGrade.hueRotate}°</span>
+          </div>
+          <input
+            type="range"
+            aria-label="Hue shift derajat"
+            min={0}
+            max={360}
+            step={5}
+            value={config.colorGrade.hueRotate}
+            onChange={(e) => updateColorGrade("hueRotate", Number(e.target.value))}
+            className="w-full h-2 rounded-full appearance-none cursor-pointer"
+            style={{
+              background: "linear-gradient(90deg, #ff3b30, #ffcc00, #34c759, #00c7be, #007aff, #af52de, #ff3b30)",
+            }}
+          />
+          <div className="grid grid-cols-6 gap-1 pt-0.5">
+            {HUE_QUICK.map((deg) => (
+              <button
+                key={deg}
+                type="button"
+                onClick={() => updateColorGrade("hueRotate", deg)}
+                className={`py-0.5 rounded text-[8px] font-bold border transition-all ${
+                  config.colorGrade.hueRotate === deg
+                    ? "bg-fuchsia-600/30 border-fuchsia-400 text-fuchsia-100"
+                    : "bg-black/40 border-white/10 text-zinc-400 hover:text-white"
+                }`}
+              >
+                {deg}°
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Brightness / Contrast / Saturate / Vignette */}
+        <div className="grid grid-cols-2 gap-x-3 gap-y-2 pt-0.5">
+          <label className="space-y-0.5">
+            <div className="flex justify-between text-[8px] font-bold text-zinc-400">
+              <span>Brightness</span>
+              <span className="font-mono text-zinc-300">{config.colorGrade.brightness}%</span>
+            </div>
+            <input
+              type="range"
+              min={50}
+              max={150}
+              step={5}
+              value={config.colorGrade.brightness}
+              onChange={(e) => updateColorGrade("brightness", Number(e.target.value))}
+              className="w-full accent-indigo-400"
+            />
+          </label>
+          <label className="space-y-0.5">
+            <div className="flex justify-between text-[8px] font-bold text-zinc-400">
+              <span>Contrast</span>
+              <span className="font-mono text-zinc-300">{config.colorGrade.contrast}%</span>
+            </div>
+            <input
+              type="range"
+              min={50}
+              max={150}
+              step={5}
+              value={config.colorGrade.contrast}
+              onChange={(e) => updateColorGrade("contrast", Number(e.target.value))}
+              className="w-full accent-indigo-400"
+            />
+          </label>
+          <label className="space-y-0.5">
+            <div className="flex justify-between text-[8px] font-bold text-zinc-400">
+              <span>Saturation</span>
+              <span className="font-mono text-zinc-300">{config.colorGrade.saturate}%</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={200}
+              step={5}
+              value={config.colorGrade.saturate}
+              onChange={(e) => updateColorGrade("saturate", Number(e.target.value))}
+              className="w-full accent-indigo-400"
+            />
+          </label>
+          <label className="space-y-0.5">
+            <div className="flex justify-between text-[8px] font-bold text-zinc-400">
+              <span>Vignette</span>
+              <span className="font-mono text-zinc-300">{config.colorGrade.vignette}%</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={5}
+              value={config.colorGrade.vignette}
+              onChange={(e) => updateColorGrade("vignette", Number(e.target.value))}
+              className="w-full accent-amber-400"
+            />
+          </label>
+        </div>
+        <p className="text-[8px] text-zinc-500 leading-snug">
+          Filter hanya memengaruhi objek animasi — warna Green/Blue Screen di belakang tetap murni untuk chroma key.
+        </p>
+      </section>
+
+      {/* Nama File Output Kustom */}
+      <section className="p-3 rounded-2xl bg-black/30 border border-white/10 space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="flex items-center gap-1.5 text-[9px] font-black uppercase tracking-wider text-zinc-300">
+            <FileText className="w-3 h-3 text-amber-300" />
+            Nama File Output
+          </span>
+          <label className="flex items-center gap-1.5 cursor-pointer text-[8px] font-bold text-zinc-400">
+            <input
+              type="checkbox"
+              checked={config.appendSpecsToName}
+              onChange={(e) => update("appendSpecsToName", e.target.checked)}
+              className="w-3 h-3 accent-amber-400 rounded cursor-pointer"
+            />
+            Auto-tag spek
+          </label>
+        </div>
+        <input
+          type="text"
+          aria-label="Nama file output kustom"
+          value={config.outputName}
+          onChange={(e) => update("outputName", e.target.value.slice(0, 80))}
+          placeholder="Kosong = otomatis (mis. gold_particles_loop)"
+          className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/10 focus:border-amber-400/60 text-[11px] font-bold text-white placeholder:text-zinc-600 outline-none"
+        />
+        <p className="text-[8px] font-mono text-zinc-400 truncate" title={previewFilename}>
+          Hasil: <span className="text-amber-300">{previewFilename}</span>
+        </p>
       </section>
 
       <section className="space-y-1.5">

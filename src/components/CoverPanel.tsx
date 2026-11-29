@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Camera } from "lucide-react";
-import type { AssetMap, EngineMode, RenderBackgroundMode } from "../types";
+import type { AssetMap, ColorGradeConfig, EngineMode, PlaybackDirection, RenderBackgroundMode } from "../types";
 import { compileForMode } from "../lib/compile";
 import { createFrameSource } from "../lib/frameSource";
 import { fitDimensions } from "../lib/dimensions";
@@ -15,6 +15,9 @@ interface CoverPanelProps {
   objectScale: number;
   backgroundMode?: RenderBackgroundMode;
   customBackgroundColor?: string;
+  playbackSpeed?: number;
+  playbackDirection?: PlaybackDirection;
+  colorGrade?: ColorGradeConfig;
   assets: AssetMap | null;
   posterTime: number;
   onPosterTimeChange: (t: number) => void;
@@ -25,7 +28,22 @@ interface CoverPanelProps {
 }
 
 export function CoverPanel(props: CoverPanelProps) {
-  const { mode, code, width, height, fps, duration, objectScale, backgroundMode, customBackgroundColor, assets, posterTime } = props;
+  const {
+    mode,
+    code,
+    width,
+    height,
+    fps,
+    duration,
+    objectScale,
+    backgroundMode,
+    customBackgroundColor,
+    playbackSpeed,
+    playbackDirection,
+    colorGrade,
+    assets,
+    posterTime,
+  } = props;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [error, setError] = useState<string | null>(null);
   const thumb = fitDimensions(width, height, 360, 360);
@@ -48,6 +66,9 @@ export function CoverPanel(props: CoverPanelProps) {
       objectScale,
       backgroundMode,
       customBackgroundColor,
+      playbackSpeed,
+      playbackDirection,
+      colorGrade,
       assets,
       canvas,
     });
@@ -63,7 +84,7 @@ export function CoverPanel(props: CoverPanelProps) {
       clearTimeout(t);
       source.dispose();
     };
-  }, [compiled, assets, thumb.width, thumb.height, fps, duration, objectScale, backgroundMode, customBackgroundColor, posterTime]);
+  }, [compiled, assets, thumb.width, thumb.height, fps, duration, objectScale, backgroundMode, customBackgroundColor, playbackSpeed, playbackDirection, colorGrade, posterTime]);
 
   const shownError = compileError || error;
 

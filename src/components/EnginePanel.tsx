@@ -1,6 +1,7 @@
 import { Clock, Cpu, RefreshCw, ShieldCheck, Sparkles, Square, Zap } from "lucide-react";
 import type { HardwarePreference, RenderEngine, VideoConfig } from "../types";
 import { formatDownloadLabel } from "../lib/renderEngine";
+import { isColorGradeActive } from "../lib/frameSource";
 
 interface EnginePanelProps {
   config: VideoConfig;
@@ -156,7 +157,11 @@ export function EnginePanel(props: EnginePanelProps) {
         <span className="text-[10px] font-bold text-zinc-300">
           Output: <strong className="text-white">{fmt}</strong> ({config.useCustomResolution ? "Custom" : config.resolution} • {props.width}×{props.height} •{" "}
           {config.fps} FPS • {config.duration}s
+          {config.playbackDirection !== "normal" || config.playbackSpeed !== 1
+            ? ` • ${config.playbackDirection === "ping-pong" ? "Ping-Pong" : config.playbackDirection === "reverse" ? "Reverse" : "Normal"} ${config.playbackSpeed}x`
+            : ""}
           {config.backgroundMode !== "code" ? ` • BG ${config.backgroundMode.toUpperCase()}` : ""}
+          {isColorGradeActive(config.colorGrade) ? " • Color FX" : ""}
           {config.autoBackupCode ? " • +Backup .js" : ""})
         </span>
         {isRendering ? (

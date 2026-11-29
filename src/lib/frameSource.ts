@@ -1,4 +1,5 @@
-import type { AssetMap, CompiledDraw, RenderBackgroundMode } from "../types";
+import type { AssetMap, ColorGradeConfig, CompiledDraw, PlaybackDirection, RenderBackgroundMode } from "../types";
+import { DEFAULT_COLOR_GRADE } from "../types";
 
 /** Error yang berasal dari kode draw() user (bukan dari encoder). Tidak perlu fallback. */
 export class DrawError extends Error {
@@ -27,8 +28,140 @@ export interface FrameSourceOptions {
   /** Mode latar belakang override (default mengikuti kode sumber). */
   backgroundMode?: RenderBackgroundMode;
   customBackgroundColor?: string;
+  /** Kontrol kecepatan & arah playback (Normal / Reverse / Ping-Pong Seamless). */
+  playbackSpeed?: number;
+  playbackDirection?: PlaybackDirection;
+  /** Filter warna & vignette cepat. */
+  colorGrade?: ColorGradeConfig;
   /** Canvas tujuan; default membuat canvas baru (offscreen). */
   canvas?: HTMLCanvasElement;
+}
+
+/** Hitung waktu efektif (detik), nomor frame, dan progress (0..1) berdasarkan speed & direction. */
+export function remapPlaybackFrame(
+  frame: number,
+  fps: number,
+  totalFrames: number,
+  duration: number,
+  speed = 1,
+  direction: PlaybackDirection = "normal"
+): { time: number; effFrame: number; progress: number } {
+  const s = Number.isFinite(speed) && speed > 0 ? speed : 1;
+  if (direction === "normal" && s === 1) {
+    return {
+      time: frame / fps,
+      effFrame: frame,
+      progress: totalFrames > 0 ? frame / totalFrames : 0,
+    };
+  }
+
+  if (direction === "reverse") {
+    const revFrame = Math.max(0, totalFrames - 1 - frame);
+    const effFrame = revFrame * s;
+    return {
+      time: (revFrame / fps) * s,
+      effFrame,
+      progress: totalFrames > 0 ? ((revFrame / totalFrames) * s) % 1 : 0,
+    };
+  }
+
+  if (direction === "ping-pong") {
+    const u = totalFrames > 1 ? frame / totalFrames : 0;
+    const tri = u <= 0.5 ? u * 2 : (1 - u) * 2;
+    const scaled = tri * s;
+    return {
+      time: scaled * duration,
+      effFrame: scaled * Math.max(1, totalFrames - 1),
+      progress: Math.min(0.9999, scaled),
+    };
+  }
+
+  // Normal dengan speed != 1
+  return {
+    time: (frame / fps) * s,
+    effFrame: frame * s,
+    progress: totalFrames > 0 ? ((frame / totalFrames) * s) % 1 : 0,
+  };
+}
+
+export function isColorGradeActive(cg?: ColorGradeConfig): boolean {
+  if (!cg) return false;
+  return (
+    cg.brightness !== 100 ||
+    cg.contrast !== 100 ||
+    cg.saturate !== 100 ||
+    cg.hueRotate % 360 !== 0 ||
+    cg.vignette > 0
+  );
+}
+
+function buildCssFilter(cg: ColorGradeConfig): string {
+  const parts: string[] = [];
+  if (cg.brightness !== 100) parts.push(`brightness(${cg.brightness}%)`);
+  if (cg.contrast !== 100) parts.push(`contrast(${cg.contrast}%)`);
+  if (cg.saturate !== 100) parts.push(`saturate(${cg.saturate}%)`);
+  if (cg.hueRotate % 360 !== 0) parts.push(`hue-rotate(${cg.hueRotate}deg)`);
+  return parts.length > 0 ? parts.join(" ") : "none";
+}
+
+/**
+ * Terapkan color grading (brightness/contrast/saturate/hue-rotate) dan vignette.
+ * Dijalankan SEBELUM background destination-over agar Green/Blue Screen tetap murni.
+ */
+function applyColorGradePass(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  cg: ColorGradeConfig | undefined,
+  scratchCanvas: HTMLCanvasElement,
+  origResetTransform: () => void,
+  origClearRect: CanvasRenderingContext2D["clearRect"],
+  origFillRect: CanvasRenderingContext2D["fillRect"],
+  origDrawImage: (...args: unknown[]) => void
+) {
+  if (!cg || !isColorGradeActive(cg)) return;
+
+  const filterStr = buildCssFilter(cg);
+  if (filterStr !== "none") {
+    if (scratchCanvas.width !== width || scratchCanvas.height !== height) {
+      scratchCanvas.width = width;
+      scratchCanvas.height = height;
+    }
+    const sctx = scratchCanvas.getContext("2d");
+    if (sctx) {
+      sctx.clearRect(0, 0, width, height);
+      sctx.drawImage(ctx.canvas, 0, 0);
+
+      origResetTransform();
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = "source-over";
+      ctx.shadowBlur = 0;
+      ctx.shadowColor = "transparent";
+      origClearRect(0, 0, width, height);
+      ctx.filter = filterStr;
+      origDrawImage(scratchCanvas, 0, 0);
+      ctx.filter = "none";
+    }
+  }
+
+  if (cg.vignette > 0) {
+    origResetTransform();
+    ctx.globalAlpha = 1;
+    ctx.filter = "none";
+    ctx.shadowBlur = 0;
+    ctx.globalCompositeOperation = "source-over";
+    const cx = width / 2;
+    const cy = height / 2;
+    const maxR = Math.hypot(cx, cy);
+    const innerR = maxR * (0.55 - (cg.vignette / 100) * 0.25);
+    const alpha = Math.min(0.92, (cg.vignette / 100) * 0.88);
+    const grad = ctx.createRadialGradient(cx, cy, Math.max(1, innerR), cx, cy, maxR);
+    grad.addColorStop(0, "rgba(0,0,0,0)");
+    grad.addColorStop(0.65, `rgba(0,0,0,${(alpha * 0.35).toFixed(3)})`);
+    grad.addColorStop(1, `rgba(0,0,0,${alpha.toFixed(3)})`);
+    ctx.fillStyle = grad;
+    origFillRect(0, 0, width, height);
+  }
 }
 
 export const BACKGROUND_FILL = "#0a0d14";
@@ -342,6 +475,7 @@ function hardenContext(ctx: CanvasRenderingContext2D) {
     ellipse(x, y, Math.max(0, rx || 0), Math.max(0, ry || 0), rot, s, e, ccw);
 
   const drawImage = ctx.drawImage.bind(ctx) as (...args: unknown[]) => void;
+  anyCtx.__origDrawImage = drawImage;
   (ctx as unknown as { drawImage: (...args: unknown[]) => void }).drawImage = (...args: unknown[]) => {
     const img = args[0] as HTMLImageElement | undefined;
     if (!img) return;
@@ -433,7 +567,10 @@ export function paintCanvasFrame(
   objectScale: number,
   assets: AssetMap,
   backgroundFill: string | null = null,
-  overrideBackground = false
+  overrideBackground = false,
+  timeOverride?: number,
+  colorGrade?: ColorGradeConfig,
+  scratchCanvas?: HTMLCanvasElement
 ) {
   hardenContext(ctx);
   const anyCtx = ctx as unknown as Record<string, unknown>;
@@ -443,6 +580,9 @@ export function paintCanvasFrame(
   const origRestore = (anyCtx.__origRestore as CanvasRenderingContext2D["restore"]) ?? ctx.restore.bind(ctx);
   const origResetTransform =
     (anyCtx.__origResetTransform as CanvasRenderingContext2D["resetTransform"]) ?? ctx.resetTransform.bind(ctx);
+  const origDrawImage =
+    (anyCtx.__origDrawImage as (...args: unknown[]) => void) ??
+    (ctx.drawImage.bind(ctx) as (...args: unknown[]) => void);
 
   anyCtx.__bgState = null;
   anyCtx.__trackingSaves = false;
@@ -468,7 +608,7 @@ export function paintCanvasFrame(
   anyCtx.__trackingSaves = true;
 
   try {
-    fn(ctx, frame / fps, width, height, assets);
+    fn(ctx, timeOverride !== undefined ? timeOverride : frame / fps, width, height, assets);
   } catch (err) {
     throw new DrawError(frame, err);
   } finally {
@@ -482,6 +622,22 @@ export function paintCanvasFrame(
     }
     anyCtx.__userSaveDepth = 0;
     origRestore(); // Kembali ke state bersih sebelum zoom/clip
+  }
+
+  // Terapkan Color Grading & Vignette SEBELUM background destination-over agar Green/Blue Screen tetap murni
+  if (colorGrade && isColorGradeActive(colorGrade) && scratchCanvas) {
+    anyCtx.__baseTransform = null;
+    applyColorGradePass(
+      ctx,
+      width,
+      height,
+      colorGrade,
+      scratchCanvas,
+      origResetTransform,
+      origClearRect,
+      origFillRect,
+      origDrawImage
+    );
   }
 
   // Gambar warna background DI BELAKANG hasil animasi (destination-over) agar efek
@@ -565,7 +721,20 @@ function svgToImage(svg: SVGSVGElement): Promise<HTMLImageElement> {
 }
 
 export function createFrameSource(opts: FrameSourceOptions): FrameSource {
-  const { compiled, width, height, fps, duration, objectScale, assets, backgroundMode = "code", customBackgroundColor } = opts;
+  const {
+    compiled,
+    width,
+    height,
+    fps,
+    duration,
+    objectScale,
+    assets,
+    backgroundMode = "code",
+    customBackgroundColor,
+    playbackSpeed = 1,
+    playbackDirection = "normal",
+    colorGrade = DEFAULT_COLOR_GRADE,
+  } = opts;
   const bgFill = resolveRenderBackground(backgroundMode, customBackgroundColor);
   const overrideBackground = backgroundMode !== "code";
   const canvas = opts.canvas ?? document.createElement("canvas");
@@ -574,15 +743,34 @@ export function createFrameSource(opts: FrameSourceOptions): FrameSource {
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("Canvas 2D context tidak tersedia di browser ini.");
   const totalFrames = Math.max(1, Math.round(fps * duration));
+  const scratchCanvas = document.createElement("canvas");
 
   if (compiled.mode === "canvas") {
     const fn = compiled.fn;
     return {
       canvas,
       async paint(frame) {
-        paintCanvasFrame(ctx, fn, frame, fps, width, height, objectScale, assets, bgFill, overrideBackground);
+        const mapped = remapPlaybackFrame(frame, fps, totalFrames, duration, playbackSpeed, playbackDirection);
+        paintCanvasFrame(
+          ctx,
+          fn,
+          frame,
+          fps,
+          width,
+          height,
+          objectScale,
+          assets,
+          bgFill,
+          overrideBackground,
+          mapped.time,
+          colorGrade,
+          scratchCanvas
+        );
       },
-      dispose() {},
+      dispose() {
+        scratchCanvas.width = 0;
+        scratchCanvas.height = 0;
+      },
     };
   }
 
@@ -591,8 +779,9 @@ export function createFrameSource(opts: FrameSourceOptions): FrameSource {
   return {
     canvas,
     async paint(frame) {
+      const mapped = remapPlaybackFrame(frame, fps, totalFrames, duration, playbackSpeed, playbackDirection);
       try {
-        fn(svg, width, height, frame, frame / totalFrames);
+        fn(svg, width, height, Math.round(mapped.effFrame), mapped.progress);
       } catch (err) {
         throw new DrawError(frame, err);
       }
@@ -600,18 +789,45 @@ export function createFrameSource(opts: FrameSourceOptions): FrameSource {
         stripSvgFullBackground(svg, width, height);
       }
       const img = await svgToImage(svg);
-      (ctx as any).__baseTransform = null;
+      const anyCtx = ctx as unknown as Record<string, unknown>;
+      anyCtx.__baseTransform = null;
       resetContext(ctx);
       ctx.clearRect(0, 0, width, height);
+      applyZoom(ctx, width, height, objectScale);
+      anyCtx.__baseTransform = ctx.getTransform();
+      ctx.drawImage(img, 0, 0, width, height);
+
+      if (isColorGradeActive(colorGrade)) {
+        anyCtx.__baseTransform = null;
+        applyColorGradePass(
+          ctx,
+          width,
+          height,
+          colorGrade,
+          scratchCanvas,
+          ctx.resetTransform.bind(ctx),
+          ctx.clearRect.bind(ctx),
+          ctx.fillRect.bind(ctx),
+          ctx.drawImage.bind(ctx) as (...args: unknown[]) => void
+        );
+      }
+
       if (bgFill) {
+        anyCtx.__baseTransform = null;
+        ctx.resetTransform();
+        ctx.globalAlpha = 1;
+        ctx.filter = "none";
+        ctx.shadowBlur = 0;
+        ctx.globalCompositeOperation = "destination-over";
         ctx.fillStyle = bgFill;
         ctx.fillRect(0, 0, width, height);
-        ctx.fillStyle = "#000000";
+        ctx.globalCompositeOperation = "source-over";
       }
-      applyZoom(ctx, width, height, objectScale);
-      (ctx as any).__baseTransform = ctx.getTransform();
-      ctx.drawImage(img, 0, 0, width, height);
     },
-    dispose,
+    dispose() {
+      dispose();
+      scratchCanvas.width = 0;
+      scratchCanvas.height = 0;
+    },
   };
 }

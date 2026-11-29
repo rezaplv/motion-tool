@@ -195,6 +195,9 @@ export function BulkRenderPanel(props: BulkRenderPanelProps) {
           hardwarePreference: config.hardwarePreference,
           backgroundMode: config.backgroundMode,
           customBackgroundColor: config.customBackgroundColor,
+          playbackSpeed: config.playbackSpeed,
+          playbackDirection: config.playbackDirection,
+          colorGrade: config.colorGrade,
           onProgress: (p) => updateItem(item.id, { progress: p }),
           onLog,
           isCancelled: () => cancelRef.current,
@@ -220,6 +223,9 @@ export function BulkRenderPanel(props: BulkRenderPanelProps) {
             format: config.downloadFormat,
             backgroundMode: config.backgroundMode,
             customBackgroundColor: config.customBackgroundColor,
+            playbackSpeed: config.playbackSpeed,
+            playbackDirection: config.playbackDirection,
+            colorGrade: config.colorGrade,
           });
           zip.file(`sources/${baseKey}.js`, srcBlob);
         }

@@ -236,6 +236,11 @@ export default function App() {
         hardwarePreference: config.hardwarePreference,
         backgroundMode: config.backgroundMode,
         customBackgroundColor: config.customBackgroundColor,
+        playbackSpeed: config.playbackSpeed,
+        playbackDirection: config.playbackDirection,
+        colorGrade: config.colorGrade,
+        outputName: config.outputName,
+        appendSpecsToName: config.appendSpecsToName,
         onLog: addLog,
         isCancelled: () => cancelRenderRef.current,
         onProgress: (p) => {
@@ -257,6 +262,9 @@ export default function App() {
           format: config.downloadFormat,
           backgroundMode: config.backgroundMode,
           customBackgroundColor: config.customBackgroundColor,
+          playbackSpeed: config.playbackSpeed,
+          playbackDirection: config.playbackDirection,
+          colorGrade: config.colorGrade,
         });
         const srcName = result.filename.replace(/\.[^.]+$/, "") + ".js";
         setTimeout(() => downloadBlob(srcBlob, srcName), 300);
@@ -327,6 +335,10 @@ export default function App() {
         objectScale: config.objectScale,
         backgroundMode: config.backgroundMode,
         customBackgroundColor: config.customBackgroundColor,
+        playbackSpeed: config.playbackSpeed,
+        playbackDirection: config.playbackDirection,
+        colorGrade: config.colorGrade,
+        outputName: config.outputName,
         assets: map,
         time: effectivePoster,
         format: coverFormat,
@@ -612,6 +624,9 @@ export default function App() {
             objectScale={config.objectScale}
             backgroundMode={config.backgroundMode}
             customBackgroundColor={config.customBackgroundColor}
+            playbackSpeed={config.playbackSpeed}
+            playbackDirection={config.playbackDirection}
+            colorGrade={config.colorGrade}
             assets={assetMap}
             adaptivePreview={adaptivePreview}
             onToggleAdaptive={() => setAdaptivePreview(!adaptivePreview)}
@@ -733,6 +748,9 @@ export default function App() {
                 objectScale={config.objectScale}
                 backgroundMode={config.backgroundMode}
                 customBackgroundColor={config.customBackgroundColor}
+                playbackSpeed={config.playbackSpeed}
+                playbackDirection={config.playbackDirection}
+                colorGrade={config.colorGrade}
                 assets={assetMap}
                 posterTime={effectivePoster}
                 onPosterTimeChange={setPosterTime}

@@ -2,15 +2,17 @@ import JSZip from "jszip";
 import { Muxer, ArrayBufferTarget } from "mp4-muxer";
 import type {
   AssetMap,
+  ColorGradeConfig,
   CompiledDraw,
   DownloadFormat,
   EngineMode,
   HardwarePreference,
   LogFn,
+  PlaybackDirection,
   RenderBackgroundMode,
   RenderEngine,
 } from "../types";
-import { createFrameSource, DrawError, type FrameSource } from "./frameSource";
+import { createFrameSource, DrawError, isColorGradeActive, type FrameSource } from "./frameSource";
 
 export { DrawError };
 
@@ -29,6 +31,11 @@ export interface RenderOptions {
   hardwarePreference?: HardwarePreference;
   backgroundMode?: RenderBackgroundMode;
   customBackgroundColor?: string;
+  playbackSpeed?: number;
+  playbackDirection?: PlaybackDirection;
+  colorGrade?: ColorGradeConfig;
+  outputName?: string;
+  appendSpecsToName?: boolean;
   onProgress: (percent: number) => void;
   onLog?: LogFn;
   /** Dipanggil tiap frame; return true untuk membatalkan render. */
@@ -55,6 +62,34 @@ export function formatDownloadLabel(format: DownloadFormat): string {
   }
 }
 
+export function sanitizeFilenameBase(raw?: string): string {
+  if (!raw) return "";
+  return raw
+    .trim()
+    .replace(/[<>:"/\\|?*\x00-\x1F]+/g, "")
+    .replace(/\s+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 72);
+}
+
+export function buildOutputFilename(params: {
+  ext: string;
+  outputName?: string;
+  appendSpecsToName?: boolean;
+  width: number;
+  height: number;
+  fps: number;
+  defaultPrefix?: string;
+}): string {
+  const safe = sanitizeFilenameBase(params.outputName);
+  if (safe) {
+    const suffix = params.appendSpecsToName === false ? "" : `_${params.width}x${params.height}_${params.fps}fps`;
+    return `${safe}${suffix}.${params.ext}`;
+  }
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  return `${params.defaultPrefix ?? "motion_video"}_${stamp}.${params.ext}`;
+}
+
 export function createSourceBackupBlob(params: {
   code: string;
   mode: EngineMode;
@@ -65,18 +100,30 @@ export function createSourceBackupBlob(params: {
   format: DownloadFormat;
   backgroundMode: RenderBackgroundMode;
   customBackgroundColor?: string;
+  playbackSpeed?: number;
+  playbackDirection?: PlaybackDirection;
+  colorGrade?: ColorGradeConfig;
 }): Blob {
   const bgInfo =
     params.backgroundMode === "custom"
       ? `custom (${params.customBackgroundColor ?? "#0a0d14"})`
       : params.backgroundMode;
+  const speed = params.playbackSpeed ?? 1;
+  const dir = params.playbackDirection ?? "normal";
+  const cg = params.colorGrade;
+  const gradeLine =
+    cg && isColorGradeActive(cg)
+      ? `// Color Grade : Brightness ${cg.brightness}% | Contrast ${cg.contrast}% | Sat ${cg.saturate}% | Hue ${cg.hueRotate}° | Vignette ${cg.vignette}%`
+      : null;
   const header = [
     "// =========================================================================",
     "// ZAE MOTION - Auto-Backup Kode Sumber",
     `// Engine Mode : ${params.mode.toUpperCase()}`,
     `// Output      : ${params.width}x${params.height} @ ${params.fps} FPS (${params.duration}s)`,
+    `// Playback    : ${dir.toUpperCase()} (${speed}x)`,
     `// Format      : ${formatDownloadLabel(params.format)}`,
     `// Background  : ${bgInfo}`,
+    ...(gradeLine ? [gradeLine] : []),
     `// Exported At : ${new Date().toISOString()}`,
     "// =========================================================================",
     "",
@@ -104,11 +151,6 @@ function padMp4ToMinSize(blob: Blob, targetMinMb: number): Blob {
   view.setUint32(0, boxSize);
   box.set([0x66, 0x72, 0x65, 0x65], 4); // 'free'
   return new Blob([blob, box], { type: blob.type });
-}
-
-function buildFilename(ext: string, prefix = "motion_video"): string {
-  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  return `${prefix}_${stamp}.${ext}`;
 }
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -446,6 +488,20 @@ export async function renderVideo(options: RenderOptions): Promise<RenderResult>
       assets: options.assets,
       backgroundMode: options.backgroundMode,
       customBackgroundColor: options.customBackgroundColor,
+      playbackSpeed: options.playbackSpeed,
+      playbackDirection: options.playbackDirection,
+      colorGrade: options.colorGrade,
+    });
+
+  const makeFilename = (ext: string, defaultPrefix?: string) =>
+    buildOutputFilename({
+      ext,
+      outputName: options.outputName,
+      appendSpecsToName: options.appendSpecsToName,
+      width: options.width,
+      height: options.height,
+      fps: options.fps,
+      defaultPrefix,
     });
 
   // 1) Mode PNG Sequence (Lossless + Alpha -> ZIP)
@@ -458,7 +514,7 @@ export async function renderVideo(options: RenderOptions): Promise<RenderResult>
     } finally {
       src.dispose();
     }
-    return { blob, filename: buildFilename("zip", "motion_png_seq"), usedEngine, container };
+    return { blob, filename: makeFilename("zip", "motion_png_seq"), usedEngine, container };
   }
 
   // 2) Mode WebM Alpha (Transparan VP9/VP8 via MediaRecorder)
@@ -476,7 +532,7 @@ export async function renderVideo(options: RenderOptions): Promise<RenderResult>
     if (options.targetMinMb > 0) {
       onLog?.("warning", "Target Minimal Size hanya berlaku untuk MP4/MOV, dilewati untuk WebM Alpha.");
     }
-    return { blob, filename: buildFilename("webm", "motion_alpha"), usedEngine, container };
+    return { blob, filename: makeFilename("webm", "motion_alpha"), usedEngine, container };
   }
 
   // 3) Mode MP4 / MOV standar
@@ -533,7 +589,7 @@ export async function renderVideo(options: RenderOptions): Promise<RenderResult>
     if (options.targetMinMb > 0) onLog?.("warning", "Padding ukuran file hanya untuk MP4/MOV, dilewati untuk WebM.");
   }
 
-  return { blob, filename: buildFilename(ext), usedEngine, container };
+  return { blob, filename: makeFilename(ext), usedEngine, container };
 }
 
 export function downloadBlob(blob: Blob, filename: string) {

@@ -1,4 +1,4 @@
-import type { AssetMap, EngineMode, RenderBackgroundMode } from "../types";
+import type { AssetMap, ColorGradeConfig, EngineMode, PlaybackDirection, RenderBackgroundMode } from "../types";
 import { compileForMode } from "./compile";
 import { createFrameSource } from "./frameSource";
 import { downloadBlob } from "./renderEngine";
@@ -14,6 +14,10 @@ export interface CoverOptions {
   assets: AssetMap;
   backgroundMode?: RenderBackgroundMode;
   customBackgroundColor?: string;
+  playbackSpeed?: number;
+  playbackDirection?: PlaybackDirection;
+  colorGrade?: ColorGradeConfig;
+  outputName?: string;
   time: number;
   format: "jpg" | "png";
 }
@@ -36,6 +40,9 @@ export async function downloadCover(opts: CoverOptions): Promise<string> {
     assets: opts.assets,
     backgroundMode: opts.backgroundMode,
     customBackgroundColor: opts.customBackgroundColor,
+    playbackSpeed: opts.playbackSpeed,
+    playbackDirection: opts.playbackDirection,
+    colorGrade: opts.colorGrade,
   });
 
   try {
@@ -50,7 +57,10 @@ export async function downloadCover(opts: CoverOptions): Promise<string> {
     const mime = opts.format === "png" ? "image/png" : "image/jpeg";
     const blob = await new Promise<Blob | null>((r) => source.canvas.toBlob(r, mime, 0.95));
     if (!blob) throw new Error("Browser gagal membuat file gambar.");
-    const name = `cover_${opts.time.toFixed(1)}s_${opts.width}x${opts.height}.${opts.format}`;
+    const safePrefix = opts.outputName?.trim().replace(/[<>:"/\\|?*]+/g, "").replace(/\s+/g, "_");
+    const name = safePrefix
+      ? `${safePrefix}_cover_${opts.width}x${opts.height}.${opts.format}`
+      : `cover_${opts.time.toFixed(1)}s_${opts.width}x${opts.height}.${opts.format}`;
     downloadBlob(blob, name);
     return name;
   } finally {

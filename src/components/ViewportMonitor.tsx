@@ -1,10 +1,33 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Camera, Expand, Gauge, Grid2X2, Pause, Play, RotateCcw, SquareTerminal, Tv } from "lucide-react";
-import type { AssetMap, EngineMode, RenderBackgroundMode } from "../types";
+import {
+  Camera,
+  ChevronLeft,
+  ChevronRight,
+  Expand,
+  Gauge,
+  Grid2X2,
+  Pause,
+  Play,
+  RotateCcw,
+  Scan,
+  SquareTerminal,
+  Tv,
+} from "lucide-react";
+import type { AssetMap, ColorGradeConfig, EngineMode, PlaybackDirection, RenderBackgroundMode } from "../types";
 import { compileForMode } from "../lib/compile";
 import { createFrameSource, type FrameSource } from "../lib/frameSource";
 import { fitDimensions } from "../lib/dimensions";
 import { usePersistentState } from "../lib/usePersistentState";
+
+type GuideOverlayMode = "off" | "thirds" | "safe" | "social916";
+
+const GUIDE_ORDER: GuideOverlayMode[] = ["off", "thirds", "safe", "social916"];
+const GUIDE_LABELS: Record<GuideOverlayMode, string> = {
+  off: "Guide Off",
+  thirds: "Rule of 3rds",
+  safe: "Safe Area",
+  social916: "Reels/TikTok",
+};
 
 interface ViewportMonitorProps {
   mode: EngineMode;
@@ -16,6 +39,9 @@ interface ViewportMonitorProps {
   objectScale: number;
   backgroundMode?: RenderBackgroundMode;
   customBackgroundColor?: string;
+  playbackSpeed?: number;
+  playbackDirection?: PlaybackDirection;
+  colorGrade?: ColorGradeConfig;
   assets: AssetMap | null;
   adaptivePreview: boolean;
   onToggleAdaptive: () => void;
@@ -48,6 +74,9 @@ export function ViewportMonitor(props: ViewportMonitorProps) {
     objectScale,
     backgroundMode = "code",
     customBackgroundColor,
+    playbackSpeed = 1,
+    playbackDirection = "normal",
+    colorGrade,
     assets,
     adaptivePreview,
     suspended,
@@ -66,6 +95,15 @@ export function ViewportMonitor(props: ViewportMonitorProps) {
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [showCheckerboard, setShowCheckerboard] = usePersistentState<boolean>("viewportCheckerboard", true, (v): v is boolean => typeof v === "boolean");
   const [screenFit, setScreenFit] = usePersistentState<"contain" | "cover">("viewportScreenFit", "contain", (v): v is "contain" | "cover" => v === "contain" || v === "cover");
+  const [guideMode, setGuideMode] = usePersistentState<GuideOverlayMode>(
+    "viewportGuideMode",
+    "off",
+    (v): v is GuideOverlayMode => v === "off" || v === "thirds" || v === "safe" || v === "social916"
+  );
+
+  const cycleGuideMode = () => {
+    setGuideMode((cur) => GUIDE_ORDER[(GUIDE_ORDER.indexOf(cur) + 1) % GUIDE_ORDER.length]);
+  };
 
   const timeRef = useRef(0); // detik
   const onErrorRef = useRef(props.onRuntimeError);
@@ -116,12 +154,17 @@ export function ViewportMonitor(props: ViewportMonitorProps) {
 
   useEffect(() => setRuntimeError(null), [mode, code]);
 
+  const totalFrames = Math.max(1, Math.round(fps * duration));
+
   const updateTimeUi = useCallback(
     (t: number) => {
-      if (timeLabelRef.current) timeLabelRef.current.textContent = `${formatTime(t)} / ${duration}s`;
+      const curFrame = Math.min(totalFrames - 1, Math.max(0, Math.floor(t * fps)));
+      if (timeLabelRef.current) {
+        timeLabelRef.current.textContent = `F ${curFrame + 1}/${totalFrames} • ${formatTime(t)} / ${duration}s`;
+      }
       if (progressRef.current) progressRef.current.style.width = `${Math.min(100, (t / duration) * 100)}%`;
     },
-    [duration]
+    [duration, fps, totalFrames]
   );
 
   const sourceRef = useRef<FrameSource | null>(null);
@@ -143,6 +186,9 @@ export function ViewportMonitor(props: ViewportMonitorProps) {
         objectScale,
         backgroundMode,
         customBackgroundColor,
+        playbackSpeed,
+        playbackDirection,
+        colorGrade,
         assets,
         canvas,
       });
@@ -152,7 +198,7 @@ export function ViewportMonitor(props: ViewportMonitorProps) {
     }
     sourceRef.current = source;
     
-    // Paksa render ulang (repaint) frame saat ini supaya efek zoom langsung terlihat meski video di-pause
+    // Paksa render ulang (repaint) frame saat ini supaya efek zoom / warna / speed langsung terlihat meski video di-pause
     if (!busyRef.current) {
       source.paint(Math.min(Math.max(1, Math.round(fps * duration)) - 1, Math.floor(timeRef.current * fps))).catch(() => {});
     }
@@ -161,7 +207,7 @@ export function ViewportMonitor(props: ViewportMonitorProps) {
       source.dispose();
       if (sourceRef.current === source) sourceRef.current = null;
     };
-  }, [compiled, preview.width, preview.height, fps, duration, objectScale, backgroundMode, customBackgroundColor, assets]);
+  }, [compiled, preview.width, preview.height, fps, duration, objectScale, backgroundMode, customBackgroundColor, playbackSpeed, playbackDirection, colorGrade, assets]);
 
   const paintAt = useCallback(
     async (t: number) => {
@@ -215,6 +261,39 @@ export function ViewportMonitor(props: ViewportMonitorProps) {
       cancelAnimationFrame(raf);
     };
   }, [compiled, assets, isPlaying, suspended, duration, paintAt, updateTimeUi, runtimeError]);
+
+  const stepFrame = useCallback(
+    (delta: number) => {
+      setIsPlaying(false);
+      const curFrame = Math.min(totalFrames - 1, Math.max(0, Math.floor(timeRef.current * fps)));
+      const nextFrame = (curFrame + delta + totalFrames) % totalFrames;
+      const nextTime = (nextFrame + 0.01) / fps;
+      timeRef.current = nextTime;
+      pendingSeek.current = nextTime;
+      updateTimeUi(nextTime);
+    },
+    [fps, totalFrames, updateTimeUi]
+  );
+
+  // Pintasan keyboard: panah kiri/kanan untuk step 1 frame saat tidak mengetik di input
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) {
+        return;
+      }
+      if (suspended || compileError || runtimeError) return;
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        stepFrame(-1);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        stepFrame(1);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [stepFrame, suspended, compileError, runtimeError]);
 
   function seekFromEvent(e: React.MouseEvent<HTMLDivElement>) {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -284,6 +363,15 @@ export function ViewportMonitor(props: ViewportMonitorProps) {
             {screenFit === "cover" ? "Penuh Layar" : "Fit Layar"}
           </ToolbarButton>
           <ToolbarButton
+            onClick={cycleGuideMode}
+            tone={guideMode !== "off" ? "cyan" : undefined}
+            active={guideMode !== "off"}
+            title="Overlay garis bantu preview (tidak ikut ter-render ke video): Rule of Thirds, Safe Area 90%/80%, dan TikTok/Reels 9:16 Safe Zone"
+          >
+            <Scan className="w-3 h-3" />
+            {GUIDE_LABELS[guideMode]}
+          </ToolbarButton>
+          <ToolbarButton
             onClick={() => setShowCheckerboard((v) => !v)}
             tone={showCheckerboard ? "amber" : undefined}
             active={showCheckerboard}
@@ -325,6 +413,9 @@ export function ViewportMonitor(props: ViewportMonitorProps) {
             className={`block w-full h-full ${screenFit === "cover" ? "object-cover" : "object-contain"}`}
             aria-label="Preview animasi"
           />
+          {guideMode !== "off" && !isRendering && !error && (
+            <ViewportGuidesOverlay mode={guideMode} />
+          )}
           {isFullscreen && (
             <div className="absolute top-3 right-3 flex gap-2">
               <button
@@ -443,7 +534,7 @@ export function ViewportMonitor(props: ViewportMonitorProps) {
           )}
         </div>
 
-        <div className="mt-3 flex items-center gap-3">
+        <div className="mt-3 flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setIsPlaying((p) => !p)}
@@ -453,16 +544,46 @@ export function ViewportMonitor(props: ViewportMonitorProps) {
             {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
             {isPlaying ? "Pause" : "Play"}
           </button>
+          <div className="flex items-center gap-0.5 bg-black/40 border border-white/10 rounded-lg p-0.5">
+            <button
+              type="button"
+              onClick={() => stepFrame(-1)}
+              disabled={!!error}
+              title="Mundur 1 frame (Panah Kiri ←)"
+              aria-label="Mundur 1 frame"
+              className="flex items-center gap-0.5 px-1.5 py-1 rounded text-[9px] font-bold text-zinc-300 hover:text-white hover:bg-white/10 disabled:opacity-40"
+            >
+              <ChevronLeft className="w-3 h-3" />
+              -1f
+            </button>
+            <button
+              type="button"
+              onClick={() => stepFrame(1)}
+              disabled={!!error}
+              title="Maju 1 frame (Panah Kanan →)"
+              aria-label="Maju 1 frame"
+              className="flex items-center gap-0.5 px-1.5 py-1 rounded text-[9px] font-bold text-zinc-300 hover:text-white hover:bg-white/10 disabled:opacity-40"
+            >
+              +1f
+              <ChevronRight className="w-3 h-3" />
+            </button>
+          </div>
           <button
             type="button"
             onClick={restart}
             className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/5"
             aria-label="Putar dari awal"
+            title="Putar ulang dari awal"
           >
             <RotateCcw className="w-3.5 h-3.5" />
           </button>
+          {(playbackDirection !== "normal" || playbackSpeed !== 1) && (
+            <span className="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/30 text-[8.5px] font-black uppercase text-cyan-200">
+              {playbackDirection === "ping-pong" ? "Ping-Pong" : playbackDirection === "reverse" ? "Reverse" : "Normal"} • {playbackSpeed}x
+            </span>
+          )}
           <span className="ml-auto text-[10px] font-mono text-zinc-400" ref={timeLabelRef}>
-            0.00s / {duration}s
+            F 1/{totalFrames} • 0.00s / {duration}s
           </span>
         </div>
         <div
@@ -478,6 +599,60 @@ export function ViewportMonitor(props: ViewportMonitorProps) {
         </div>
       </div>
     </section>
+  );
+}
+
+function ViewportGuidesOverlay({ mode }: { mode: Exclude<GuideOverlayMode, "off"> }) {
+  return (
+    <div className="pointer-events-none absolute inset-0 z-[5] select-none">
+      {mode === "thirds" && (
+        <svg className="w-full h-full" viewBox="0 0 100 100" preserveAspectRatio="none">
+          <line x1="33.33" y1="0" x2="33.33" y2="100" stroke="rgba(56,189,248,0.55)" strokeWidth="0.25" />
+          <line x1="66.66" y1="0" x2="66.66" y2="100" stroke="rgba(56,189,248,0.55)" strokeWidth="0.25" />
+          <line x1="0" y1="33.33" x2="100" y2="33.33" stroke="rgba(56,189,248,0.55)" strokeWidth="0.25" />
+          <line x1="0" y1="66.66" x2="100" y2="66.66" stroke="rgba(56,189,248,0.55)" strokeWidth="0.25" />
+          {/* Center crosshair */}
+          <line x1="48" y1="50" x2="52" y2="50" stroke="rgba(251,191,36,0.85)" strokeWidth="0.35" />
+          <line x1="50" y1="47" x2="50" y2="53" stroke="rgba(251,191,36,0.85)" strokeWidth="0.35" />
+        </svg>
+      )}
+      {mode === "safe" && (
+        <svg className="w-full h-full" viewBox="0 0 100 100" preserveAspectRatio="none">
+          {/* Action Safe 90% */}
+          <rect x="5" y="5" width="90" height="90" fill="none" stroke="rgba(56,189,248,0.75)" strokeWidth="0.3" strokeDasharray="1.5 1" />
+          {/* Title Safe 80% */}
+          <rect x="10" y="10" width="80" height="80" fill="none" stroke="rgba(251,191,36,0.8)" strokeWidth="0.3" strokeDasharray="1 1" />
+          {/* Center crosshair */}
+          <line x1="48.5" y1="50" x2="51.5" y2="50" stroke="rgba(255,255,255,0.75)" strokeWidth="0.3" />
+          <line x1="50" y1="48" x2="50" y2="52" stroke="rgba(255,255,255,0.75)" strokeWidth="0.3" />
+        </svg>
+      )}
+      {mode === "social916" && (
+        <div className="w-full h-full relative">
+          {/* Top header UI zone (12%) */}
+          <div className="absolute top-0 inset-x-0 h-[12%] bg-red-500/20 border-b border-dashed border-red-400/70 flex items-end justify-center pb-1">
+            <span className="text-[8px] font-black uppercase tracking-wider text-red-200 bg-black/60 px-1.5 rounded">
+              Top UI Zone (12%)
+            </span>
+          </div>
+          {/* Right social buttons zone (15% width, middle-bottom) */}
+          <div className="absolute right-0 top-[42%] bottom-[22%] w-[15%] bg-amber-500/20 border-l border-y border-dashed border-amber-400/70 flex items-center justify-center">
+            <span className="text-[7.5px] font-black uppercase text-amber-200 bg-black/60 px-1 rounded -rotate-90 whitespace-nowrap">
+              Like / Share
+            </span>
+          </div>
+          {/* Bottom caption & audio zone (22%) */}
+          <div className="absolute bottom-0 inset-x-0 h-[22%] bg-red-500/20 border-t border-dashed border-red-400/70 flex items-start justify-center pt-1">
+            <span className="text-[8px] font-black uppercase tracking-wider text-red-200 bg-black/60 px-1.5 rounded">
+              Caption &amp; Audio Zone (22%)
+            </span>
+          </div>
+        </div>
+      )}
+      <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/65 border border-cyan-400/30 text-[8px] font-black uppercase text-cyan-200">
+        {GUIDE_LABELS[mode]} (Preview Only)
+      </span>
+    </div>
   );
 }
 

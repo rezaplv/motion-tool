@@ -15,6 +15,24 @@ export type RenderBackgroundMode = "code" | "transparent" | "black" | "white" | 
 
 export type HardwarePreference = "auto" | "gpu" | "cpu";
 
+export type PlaybackDirection = "normal" | "reverse" | "ping-pong";
+
+export interface ColorGradeConfig {
+  brightness: number; // 50..150 (100 = normal)
+  contrast: number; // 50..150 (100 = normal)
+  saturate: number; // 0..200 (100 = normal)
+  hueRotate: number; // 0..360 derajat
+  vignette: number; // 0..100 persen
+}
+
+export const DEFAULT_COLOR_GRADE: ColorGradeConfig = {
+  brightness: 100,
+  contrast: 100,
+  saturate: 100,
+  hueRotate: 0,
+  vignette: 0,
+};
+
 export type TargetSizeMode = "template" | "custom";
 
 export interface ResolutionInfo {
@@ -84,6 +102,11 @@ export interface VideoConfig {
   backgroundMode: RenderBackgroundMode;
   customBackgroundColor: string;
   autoBackupCode: boolean;
+  playbackSpeed: number; // 0.25..3
+  playbackDirection: PlaybackDirection;
+  outputName: string;
+  appendSpecsToName: boolean;
+  colorGrade: ColorGradeConfig;
 }
 
 export const DEFAULT_VIDEO_CONFIG: VideoConfig = {
@@ -104,6 +127,11 @@ export const DEFAULT_VIDEO_CONFIG: VideoConfig = {
   backgroundMode: "code",
   customBackgroundColor: "#0a0d14",
   autoBackupCode: false,
+  playbackSpeed: 1,
+  playbackDirection: "normal",
+  outputName: "",
+  appendSpecsToName: true,
+  colorGrade: { ...DEFAULT_COLOR_GRADE },
 };
 
 /** Perbaiki config lama/rusak dari localStorage agar selalu valid. */
@@ -114,6 +142,7 @@ export function normalizeConfig(raw: Partial<VideoConfig> & Record<string, unkno
   if (!["mp4", "mov", "webm-alpha", "png-sequence"].includes(c.downloadFormat)) c.downloadFormat = "mp4";
   if (!["turbo", "realtime", "compatibility"].includes(c.renderEngine)) c.renderEngine = "turbo";
   if (!["auto", "gpu", "cpu"].includes(c.hardwarePreference)) c.hardwarePreference = "auto";
+  if (!["normal", "reverse", "ping-pong"].includes(c.playbackDirection)) c.playbackDirection = "normal";
   if (!["code", "transparent", "black", "white", "green", "blue", "custom"].includes(c.backgroundMode)) {
     c.backgroundMode = "code";
   }
@@ -123,6 +152,8 @@ export function normalizeConfig(raw: Partial<VideoConfig> & Record<string, unkno
   if (!["template", "custom"].includes(c.targetSizeMode)) c.targetSizeMode = "template";
   c.useCustomResolution = Boolean(c.useCustomResolution);
   c.autoBackupCode = Boolean(c.autoBackupCode);
+  c.outputName = typeof c.outputName === "string" ? c.outputName.slice(0, 80) : "";
+  c.appendSpecsToName = raw.appendSpecsToName === undefined ? true : Boolean(raw.appendSpecsToName);
   const num = (v: unknown, d: number, min: number, max: number) =>
     typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : d;
   const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
@@ -133,6 +164,15 @@ export function normalizeConfig(raw: Partial<VideoConfig> & Record<string, unkno
   c.bitrate = Math.round(num(c.bitrate, 25_000_000, 500_000, 200_000_000));
   c.targetMinMb = num(c.targetMinMb, 0, 0, 2000);
   c.objectScale = num(c.objectScale, 1, 0.25, 4);
+  c.playbackSpeed = Math.round(num(c.playbackSpeed, 1, 0.25, 3) * 100) / 100;
+  const rawCg = (raw.colorGrade && typeof raw.colorGrade === "object" ? raw.colorGrade : {}) as Partial<ColorGradeConfig>;
+  c.colorGrade = {
+    brightness: Math.round(num(rawCg.brightness, 100, 50, 150)),
+    contrast: Math.round(num(rawCg.contrast, 100, 50, 150)),
+    saturate: Math.round(num(rawCg.saturate, 100, 0, 200)),
+    hueRotate: Math.round(num(rawCg.hueRotate, 0, 0, 360)),
+    vignette: Math.round(num(rawCg.vignette, 0, 0, 100)),
+  };
   return c;
 }
 
